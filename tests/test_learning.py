@@ -1,4 +1,4 @@
-"""Learning mode: observation-only forwarding, learned allows, would-block logs, and how it is switched and stored."""
+"""Learning mode: observation-only forwarding, learned allows, no pending approvals, and how it is switched and stored."""
 
 import asyncio
 import sqlite3
@@ -42,18 +42,20 @@ async def test_strict_is_the_default(box):
 
 @pytest.mark.parametrize("tcp", [False, True])
 async def test_unknown_is_forwarded_then_learned_as_an_exact_allow(box, tcp):
-    await box.ask("www.example.com", tcp=tcp)
     box.store.set_learning(True)
-    for _ in range(2):
+    for i in range(2):
         reply = await box.ask("www.example.com", tcp=tcp)
         assert reply.rcode() == NOERROR and reply.answer[0][0].address == "192.0.2.10"
-        assert reply.answer[0].ttl == 300 and not reply.additional
+        if i == 0:
+            assert reply.answer[0].ttl == 300 and not reply.additional
+        else:
+            assert 1 <= reply.answer[0].ttl <= 300 and not reply.additional
         assert box.store.policy.evaluate("www.example.com").action == "unknown"
     assert box.store.one("SELECT count(*) FROM rules")[0] == 0  # the query itself does not write a rule
     row_log = log(box, "www.example.com")
-    assert [o for o, _ in row_log] == ["unknown", "forwarded", "forwarded"]
+    assert [o for o, _ in row_log] == ["forwarded", "forwarded"]
     assert all("would refuse in strict mode" in reason and "exact-name allow queued" in reason
-               for _, reason in row_log[1:])
+               for _, reason in row_log)
     assert ("www.example.com", "exact", "allow", "learn") in rules(box)
     assert pending(box) == {}
     audit = box.store.one("SELECT actor, action, scope, detail FROM audit WHERE name=?", "www.example.com")
@@ -93,7 +95,8 @@ async def test_canaries_unsupported_types_still_skip_upstream(box):
     assert (await box.ask("use-application-dns.net")).rcode() == NXDOMAIN
     assert (await box.ask("www.example.com", "ANY")).rcode() == REFUSED
     assert box.upstream.seen == []
-    assert {n: r["forwarded"] for n, r in pending(box).items()} == {"www.example.com": 0}
+    assert pending(box) == {}
+    assert log(box, "www.example.com")[0][0] == "blocked"
     assert log(box, "use-application-dns.net")[0] == ("denied", "Firefox DoH canary answered NXDOMAIN")
 
 
@@ -105,7 +108,7 @@ async def test_unknown_alias_targets_are_learned_so_strict_mode_works(box, appro
     reply = await box.ask("deep.example.com")
     assert reply.rcode() == NOERROR and len(reply.answer) == 3
     outcome, reason = log(box, "deep.example.com")[0]
-    assert "mid.example.net awaits review" in reason and "exact-name allow queued" in reason
+    assert "exact-name allow queued" in reason and "mid.example.net" in reason
     learned = {("mid.example.net", "exact", "allow", "learn"), ("end.example.org", "exact", "allow", "learn")}
     if not approved:
         learned.add(("deep.example.com", "exact", "allow", "learn"))
@@ -126,9 +129,7 @@ async def test_denied_alias_target_is_observed_and_other_targets_are_queued(box)
     box.store.add_rule("end.example.org", "exact", "deny")
     reply = await box.ask("deep.example.com")
     assert reply.rcode() == NOERROR and len(reply.answer) == 3
-    queue = pending(box)
-    assert set(queue) == {"deep.example.com", "mid.example.net"}
-    assert queue["mid.example.net"]["forwarded"] == 1
+    assert pending(box) == {}
     outcome, reason = log(box, "deep.example.com")[0]
     assert outcome == "would-block" and "alias target end.example.org is denied" in reason
     assert "exact-name allow queued" not in reason
@@ -147,10 +148,14 @@ async def test_internal_alias_target_still_needs_approval(tmp_path, monkeypatch,
         if action:
             box.store.add_rule(target, "exact", action)
         assert (await box.ask("inward.example.com")).rcode() == REFUSED
-        if action is None:
-            assert pending(box)[target]["forwarded"] == 0
+        assert pending(box) == {}
+        assert (target, "exact", "allow", "learn") not in rules(box)
+        if action:
+            assert (target, "exact", "deny", "manual") in rules(box)
         else:
-            assert target not in pending(box)
+            assert rules(box) == set()
+        assert log(box, "inward.example.com")[0][0] == "blocked"
+        if action:
             box.store.revoke_rule(box.store.one("SELECT id FROM rules WHERE action='deny'")[0])
         box.store.add_rule(target, "exact", "allow")
         assert (await box.ask("inward.example.com")).rcode() == NOERROR
@@ -178,11 +183,16 @@ async def test_nxdomain_and_upstream_errors(box):
     assert (await box.ask("servfail.example.com")).rcode() == SERVFAIL
     outcome, reason = log(box, "missing.example.com")[0]
     assert outcome == "forwarded" and reason.startswith("NXDOMAIN")
-    assert log(box, "servfail.example.com")[0][0] == "error"
-    assert pending(box)["missing.example.com"]["forwarded"] == 1
+    assert "not queued for review" in reason
+    servfail = log(box, "servfail.example.com")[0]
+    assert servfail[0] == "error" and "not queued for review" in servfail[1]
+    assert pending(box) == {}
     assert "missing.example.com" not in {name for name, *_ in rules(box)}
     assert box.store.policy.evaluate("missing.example.com").action == "unknown"
     assert box.store.policy.evaluate("servfail.example.com").action == "unknown"
+    box.store.set_learning(False)
+    assert (await box.ask("missing.example.com")).rcode() == REFUSED
+    assert "missing.example.com" in pending(box)
 
 
 async def test_client_and_rate_limits_and_query_privacy(tmp_path):
@@ -195,9 +205,9 @@ async def test_client_and_rate_limits_and_query_privacy(tmp_path):
         assert dns.message.from_wire(box.upstream.wires[0]).options == ()
         codes = [(await box.ask(f"n{i}.example.com")).rcode() for i in range(60)]
         assert REFUSED in codes and len(box.upstream.seen) < 61
-        queue = pending(box)
-        assert "www.example.com" not in queue and len(queue) == 9 and box.store.dropped_pending > 0
+        assert pending(box) == {}
         assert ("www.example.com", "exact", "allow", "learn") in rules(box)
+        assert any(outcome == "forwarded" for outcome, _ in log(box, "n0.example.com"))
 
 
 async def test_switch_to_strict_during_a_forwarded_query_applies(box, monkeypatch):
@@ -245,10 +255,6 @@ async def test_queries_wait_for_neither_database_nor_ai(tmp_path, monkeypatch):
         await box.ask("www.example.com")
         assert box.store.policy.evaluate("www.example.com").action == "unknown"
         box.store.flush()
-        # NXDOMAIN names stay pending, so a background review can still start without AI being required to learn.
-        await box.ask("missing.example.com")
-        box.store.flush()
-        await asyncio.wait_for(called.wait(), 5)  # the reviewer is now stuck on the first name
         statements = []
         box.store.db.set_trace_callback(statements.append)
         start = time.monotonic()
@@ -257,6 +263,7 @@ async def test_queries_wait_for_neither_database_nor_ai(tmp_path, monkeypatch):
         box.store.db.set_trace_callback(None)
         assert statements == []
         assert box.store.policy.evaluate("shop.example.com").action == "unknown"
+        assert not called.is_set()  # learning does not queue names, so background AI is not started by a lookup
 
 
 async def test_forwarding_survives_a_failing_database(box):
@@ -342,24 +349,28 @@ async def test_dashboard_shows_the_mode_and_tells_outcomes_apart(tmp_path):
                 assert browser.status == 200
             assert 'class="bar forwarded"' in await browser.get("/")
             text = await browser.get("/pending")
-            assert "shop.example.com" in text and "missing.example.com" in text and "www.example.com" not in text
+            assert "no pending approvals" in text and "shop.example.com" not in text
+            assert "missing.example.com" not in text and "www.example.com" not in text
             text = await browser.get("/rules")
-            assert "www.example.com" in text and "Learned" in text
+            assert "www.example.com" in text and "shop.example.com" in text and "Learned" in text
             text = await browser.get("/review?name=www.example.com")
             assert "not a safety or reputation check" in text
             text = await browser.get("/queries?outcome=forwarded")
-            assert "www.example.com" in text and "shop.example.com" not in text
+            assert "www.example.com" in text and "missing.example.com" in text
+            assert "not queued for review" in text
             text = await browser.get("/queries?outcome=unknown")
             assert "shop.example.com" in text and "www.example.com" not in text
-            box.store.add_rule("shop.example.com", "exact", "deny")
-            await box.ask("shop.example.com")
+            box.store.add_rule("denied.example.com", "exact", "deny")
+            await box.ask("denied.example.com")
             assert 'class="bar would-block"' in await browser.get("/")
             text = await browser.get("/queries?outcome=would-block")
-            assert "shop.example.com" in text and "Would refuse in strict mode" in text
+            assert "denied.example.com" in text and "Would refuse in strict mode" in text
             await browser.post("/learning", page="/settings", mode="off")
             assert "Learning mode is on" not in await browser.get("/")
             assert (await box.ask("www.example.com")).rcode() == NOERROR
-            assert (await box.ask("shop.example.com")).rcode() == REFUSED
+            assert (await box.ask("shop.example.com")).rcode() == NOERROR
+            assert (await box.ask("denied.example.com")).rcode() == REFUSED
+            assert (await box.ask("missing.example.com")).rcode() == REFUSED
             actions = [r["action"] for r in box.store.all("SELECT action FROM audit WHERE action LIKE 'learning%' ORDER BY id")]
             assert actions == ["learning mode on", "learning mode off"]
         finally:
@@ -376,7 +387,7 @@ async def test_administrator_deny_before_flush_is_not_overwritten(box):
     assert (await box.ask("www.example.com")).rcode() == REFUSED
 
 
-async def test_revoke_and_dismiss_hold_against_relearning(box):
+async def test_revoke_and_dismiss_are_promoted_again_in_learning(box):
     box.store.set_learning(True)
     await box.ask("www.example.com")
     box.store.flush()
@@ -384,14 +395,14 @@ async def test_revoke_and_dismiss_hold_against_relearning(box):
     box.store.revoke_rule(rule_id)
     await box.ask("www.example.com")
     box.store.flush()
-    assert box.store.policy.evaluate("www.example.com").action == "unknown"
-    assert "www.example.com" in pending(box)
+    assert ("www.example.com", "exact", "allow", "learn") in rules(box)
+    assert pending(box) == {}
     await box.ask("shop.example.com")
     box.store.dismiss("shop.example.com")
     await box.ask("shop.example.com")
     box.store.flush()
-    assert box.store.policy.evaluate("shop.example.com").action == "unknown"
-    assert rules(box) == set()
+    assert ("shop.example.com", "exact", "allow", "learn") in rules(box)
+    assert pending(box) == {}
 
 
 async def test_private_reserved_and_internal_names_are_not_learned(tmp_path, monkeypatch):
@@ -405,21 +416,24 @@ async def test_private_reserved_and_internal_names_are_not_learned(tmp_path, mon
             assert (await box.ask(name)).rcode() == NOERROR
         box.store.flush()
         assert rules(box) == set()
-        assert set(pending(box)) == {"nas.lan", "wiki.secret.example.org", "printer.example"}
+        assert pending(box) == {}
+        for name in ("nas.lan", "wiki.secret.example.org", "printer.example"):
+            assert "not eligible for a learned allow" in log(box, name)[0][1]
         box.store.set_learning(False)
         for name in ("nas.lan", "wiki.secret.example.org", "printer.example"):
             assert (await box.ask(name)).rcode() == REFUSED
 
 
-async def test_user_requested_names_are_not_learned(tmp_path):
+async def test_user_requested_names_are_learned_when_entering_learning(tmp_path):
     async with running(tmp_path, REQUEST_PORTAL="true") as box:
         assert box.store.request_access("www.example.com") == "queued"
         box.store.set_learning(True)
+        assert pending(box) == {}
+        assert ("www.example.com", "exact", "allow", "learn") in rules(box)
         assert (await box.ask("www.example.com")).rcode() == NOERROR
-        box.store.flush()
-        assert box.store.policy.evaluate("www.example.com").action == "unknown"
-        assert pending(box)["www.example.com"]["requests"] == 1
-        assert rules(box) == set()
+        assert box.store.request_access("shop.example.com") == "allowed"
+        assert ("shop.example.com", "exact", "allow", "learn") in rules(box)
+        assert pending(box) == {}
 
 
 async def test_learn_queue_is_bounded_and_does_not_block_dns(box):
@@ -429,7 +443,8 @@ async def test_learn_queue_is_bounded_and_does_not_block_dns(box):
     assert box.store.dropped_learn == 1
     box.store.flush()
     assert rules(box) == set()
-    assert "www.example.com" in pending(box)
+    assert pending(box) == {}
+    assert "was not queued" in log(box, "www.example.com")[0][1]
 
 
 async def test_learning_does_not_need_ai(box):
@@ -466,3 +481,85 @@ def test_version_4_database_accepts_learned_rules(tmp_path):
     store.add_rule("www.example.com", "exact", "allow", source="learn", actor="system")
     assert store.policy.evaluate("www.example.com").action == "allow"
     store.close()
+
+
+async def test_existing_pending_backlog_is_promoted_when_entering_learning(box):
+    await box.ask("www.example.com")
+    await box.ask("shop.example.com")
+    box.store.flush()
+    assert set(pending(box)) == {"www.example.com", "shop.example.com"}
+    box.store.add_rule("example.org", "subtree", "deny")
+    box.store.db.execute(
+        "INSERT INTO pending(name,first_seen,last_seen,hits,qtypes) VALUES('end.example.org',1,1,1,'A')")
+    box.store.set_learning(True)
+    assert pending(box) == {}
+    learned = rules(box)
+    assert ("www.example.com", "exact", "allow", "learn") in learned
+    assert ("shop.example.com", "exact", "allow", "learn") in learned
+    assert ("example.org", "subtree", "deny", "manual") in learned
+    assert ("end.example.org", "exact", "allow", "learn") not in learned
+    audit = box.store.one("SELECT actor, action, scope, detail FROM audit WHERE name=?", "www.example.com")
+    assert (audit["actor"], audit["action"], audit["scope"]) == ("system", "allow", "exact")
+    assert "waiting name" in audit["detail"]
+    assert (await box.ask("www.example.com")).rcode() == NOERROR
+    box.store.set_learning(False)
+    assert (await box.ask("shop.example.com")).rcode() == NOERROR
+    assert (await box.ask("end.example.org")).rcode() == REFUSED
+    assert (await box.ask("missing.example.com")).rcode() == REFUSED
+    assert "missing.example.com" in pending(box)
+
+
+def test_startup_promotes_holds_portal_requests_and_skips_unsafe_names(tmp_path):
+    cfg = config.load({"UPSTREAM_DNS": "192.0.2.1", "DATA_DIR": str(tmp_path),
+                       "INTERNAL_SUFFIXES": "secret.example.org"})
+    store = Store(cfg)
+    store.add_rule("kept.example.com", "exact", "allow")
+    store.add_rule("denied.example.com", "exact", "deny")
+    store.set_learning(True)
+    store.close()
+    db = sqlite3.connect(tmp_path / "dnsallow.db")
+    now = 1
+    db.executemany(
+        "INSERT INTO pending(name,first_seen,last_seen,hits,qtypes,requests) VALUES(?,?,?,?,?,?)",
+        [("www.example.com", now, now, 1, "A", 0),
+         ("shop.example.com", now, now, 1, "A", 0),
+         ("portal.example.com", now, now, 0, "", 2),
+         ("kept.example.com", now, now, 1, "A", 0),
+         ("denied.example.com", now, now, 1, "A", 0),
+         ("nas.lan", now, now, 1, "A", 0),
+         ("wiki.secret.example.org", now, now, 1, "A", 0),
+         ("not a host", now, now, 1, "A", 0),
+         ("WWW.Example.com", now, now, 1, "A", 0)],
+    )
+    db.execute("INSERT INTO auto_hold VALUES('shop.example.com', ?)", (now,))
+    db.commit()
+    db.close()
+    store = Store(cfg)
+    assert store.learning is True
+    assert store.one("SELECT count(*) FROM pending")[0] == 0
+    sources = {(r["name"], r["action"], r["source"]) for r in store.all("SELECT name, action, source FROM rules")}
+    assert ("www.example.com", "allow", "learn") in sources
+    assert ("shop.example.com", "allow", "learn") in sources
+    assert ("portal.example.com", "allow", "learn") in sources
+    assert ("kept.example.com", "allow", "manual") in sources
+    assert ("denied.example.com", "deny", "manual") in sources
+    assert ("denied.example.com", "allow", "learn") not in sources
+    assert not any(name in {"nas.lan", "wiki.secret.example.org", "not a host", "WWW.Example.com"}
+                   for name, *_ in sources)
+    audit = store.one("SELECT detail FROM audit WHERE name=?", "shop.example.com")
+    assert audit and "waiting name" in audit["detail"]
+    store.close()
+
+
+async def test_strict_mode_still_queues_unknown_names_and_keeps_holds(box):
+    assert (await box.ask("www.example.com")).rcode() == REFUSED
+    assert "www.example.com" in pending(box)
+    box.store.dismiss("www.example.com")
+    await box.ask("www.example.com")
+    assert "www.example.com" in pending(box)
+    box.store.set_learning(True)
+    assert ("www.example.com", "exact", "allow", "learn") in rules(box)
+    box.store.set_learning(False)
+    assert (await box.ask("www.example.com")).rcode() == NOERROR
+    assert (await box.ask("shop.example.com")).rcode() == REFUSED
+    assert "shop.example.com" in pending(box)

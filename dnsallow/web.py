@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 import jinja2
 from aiohttp import web
 
-from . import __version__, ai, auth, blocklist, config, names
+from . import __version__, ai, auth, blocklist, config, names, transfer
 from .config import LAN_NETWORKS, UpstreamError
 from .dnsserver import UPSTREAM_DEADLINE
 from .limits import Buckets, client_key
@@ -91,6 +91,7 @@ class Admin:
         self.all_requests = Buckets(1 / 2, 60)
         self.hashing = asyncio.Semaphore(1)
         self.flashes: dict[str, tuple[str, str]] = {}
+        self.previews: dict[str, tuple[float, str, dict]] = {}
         self.cookie = "__Host-dnsallow" if cfg.cookie_secure else "dnsallow"
         self.env = jinja2.Environment(loader=jinja2.FileSystemLoader(HERE / "templates"), autoescape=True,
                                       undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True)
@@ -100,7 +101,7 @@ class Admin:
         self.env.globals.update(version=__version__, cfg=cfg, outcomes=OUTCOMES)
 
     def app(self) -> web.Application:
-        app = web.Application(middlewares=[self.guard], client_max_size=128 * 1024)
+        app = web.Application(middlewares=[self.guard], client_max_size=transfer.MAX_BYTES + 64 * 1024)
         get, post = app.router.add_get, app.router.add_post
         get("/healthz", self.healthz)
         get("/static/{name}", self.static)
@@ -119,6 +120,12 @@ class Admin:
         post("/inventory/remove", self.inventory_remove)
         get("/queries", self.queries)
         get("/history", self.history)
+        get("/diagnostics", self.diagnostics)
+        post("/diagnostics/cache", self.cache_clear)
+        get("/transfer", self.transfer_page)
+        get("/transfer/export", self.transfer_export)
+        post("/transfer/preview", self.transfer_preview)
+        post("/transfer/apply", self.transfer_apply)
         get("/settings", self.settings)
         post("/learning", self.learning)
         post("/mode", self.mode)
@@ -310,7 +317,8 @@ class Admin:
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):  # kept while valid, so several open tabs all work
             token = secrets.token_urlsafe(32)
         response = web.Response(status=status, content_type="text/html", text=self.env.get_template("request.html").render(
-            csrf=token, kind=kind, message=message, name=name, action=PORTAL))
+            csrf=token, kind=kind, message=message, name=name, action=PORTAL,
+            learning=bool(self.store and self.store.learning)))
         self.set_cookie(response, self.cookie + "-request", token, 86400)
         return response
 
@@ -333,7 +341,9 @@ class Admin:
                                           "not saved. Tell your administrator.", name, 503)
         kind, message = {
             "queued": ("good", f"Your request for {name} is waiting for an administrator. Nothing changes until they decide."),
-            "allowed": ("good", f"{name} is already allowed. If a site still fails, it may need another domain as well."),
+            "allowed": ("good", f"{name} is already allowed. If a site still fails, it may need another domain as well."
+                        if not self.store.learning else
+                        f"{name} is allowed. If a site still fails, it may need another domain as well."),
             "denied": ("warning", f"{name} was already blocked by policy. No request was added. "
                                   "Talk to your administrator if you need it."),
         }[result]
@@ -471,7 +481,7 @@ class Admin:
         state = self.store.verdict(row["name"])
         after = {"allow": f"It is still allowed by {state.rule} ({state.scope}).",
                  "deny": f"It is still denied by {state.rule} ({state.scope}).",
-                 "unknown": ("Learning mode forwards new queries and queues them for review." if self.store.learning
+                 "unknown": ("Learning mode forwards new queries. Eligible public names become exact-name allows; unsuccessful lookups are logged." if self.store.learning
                              else "Blocklist mode resolves new queries unless a deny matches." if self.store.blocklist
                              else "New queries are refused and queued for review.")}[state.action]
         self.done(request, f"Revoked the {row['action']} rule for {row['name']}. {after} "
@@ -522,6 +532,116 @@ class Admin:
                               q, q, PAGE, paging["offset"])
         return self.render(request, "history.html", rows=rows, q=q, paging=paging)
 
+    async def diagnostics(self, request):
+        return self.render(request, "diagnostics.html", cache_entries=len(self.dns.cache))
+
+    def _preview_stash(self, request, document):
+        now = time.time()
+        stale = [key for key, (created, _, _) in self.previews.items() if now - created > transfer.PREVIEW_TTL]
+        for key in stale:
+            self.previews.pop(key, None)
+        if len(self.previews) > 32:
+            self.previews.clear()
+        token = secrets.token_urlsafe(24)
+        self.previews[request[SESSION]["token_hash"]] = (now, token, document)
+        return token
+
+    def _preview_load(self, request, token):
+        stored = self.previews.get(request[SESSION]["token_hash"])
+        if stored is None:
+            return None
+        created, expected, document = stored
+        if time.time() - created > transfer.PREVIEW_TTL:
+            self.previews.pop(request[SESSION]["token_hash"], None)
+            return None
+        if (not isinstance(token, str) or len(token) != len(expected)
+                or not hmac.compare_digest(expected.encode(), token.encode())):
+            return None
+        return document
+
+    async def _transfer_bytes(self, form):
+        uploaded = form.get("file")
+        if uploaded is not None and not isinstance(uploaded, str) and getattr(uploaded, "file", None):
+            data = uploaded.file.read(transfer.MAX_BYTES + 1)
+            if data:
+                return data
+        pasted = form.get("document", "")
+        return pasted if isinstance(pasted, str) else ""
+
+    async def transfer_page(self, request):
+        self.flush()
+        preview = None
+        token = request.query.get("preview", "")
+        if token:
+            document = self._preview_load(request, token)
+            if document is None:
+                self.done(request, "That import preview expired. Upload the file again.", "/transfer", "warning")
+            try:
+                plan = transfer.plan_merge(self.store, document)
+            except transfer.TransferError as exc:
+                self.done(request, str(exc), "/transfer", "critical")
+            preview = {"token": token, "plan": plan, "document": document,
+                       "subtree_allows": sum(1 for item in plan.items
+                                             if item.kind == "rules" and item.status == "add"
+                                             and item.payload["action"] == "allow"
+                                             and item.payload["scope"] == "subtree")}
+        return self.render(request, "transfer.html", preview=preview, store=self.store,
+                           import_limit=blocklist.IMPORT_MAX_ENTRIES, max_bytes=transfer.MAX_BYTES,
+                           max_rules=transfer.MAX_RULES)
+
+    async def transfer_export(self, request):
+        try:
+            include = transfer.parse_include(request.query)
+            document = transfer.export_document(self.store, include)
+        except transfer.TransferError as exc:
+            self.done(request, str(exc), "/transfer", "critical")
+        body = transfer.dumps(document)
+        counts = ", ".join(f"{len(document[section])} {section}" for section in include)
+        self.store.audit("admin", "policy export", detail=counts)
+        return web.Response(text=body, content_type="application/json", charset="utf-8",
+                            headers={"Content-Disposition": 'attachment; filename="dnsallow-policy.json"'})
+
+    async def transfer_preview(self, request):
+        form = await request.post()
+        try:
+            document = transfer.parse_document(await self._transfer_bytes(form),
+                                               max_pending=self.cfg.max_pending)
+            transfer.plan_merge(self.store, document)
+        except transfer.TransferError as exc:
+            self.done(request, str(exc), "/transfer", "critical")
+        token = self._preview_stash(request, document)
+        raise web.HTTPSeeOther("/transfer?preview=" + token)
+
+    async def transfer_apply(self, request):
+        form = await request.post()
+        if form.get("confirm") != "yes":
+            self.done(request, "Tick the confirmation box to merge the imported policy.", "/transfer", "critical")
+        document = self._preview_load(request, form.get("preview", ""))
+        if document is None:
+            self.done(request, "That import preview expired. Upload the file again.", "/transfer", "warning")
+        try:
+            plan = transfer.apply_merge(self.store, document)
+        except transfer.TransferError as exc:
+            self.done(request, str(exc), "/transfer", "critical")
+        self.previews.pop(request[SESSION]["token_hash"], None)
+        added = plan.added
+        message = (f"Merged {added['rules']} rules, {added['pending']} pending names and "
+                   f"{added['imported']} imported blocks. Existing policy conflicts were kept.")
+        if plan.learning_pending_skipped:
+            message += " Learning mode has no pending approvals, so pending names in the file were skipped."
+        self.done(request, message, "/transfer")
+
+    async def cache_clear(self, request):
+        removed = self.dns.clear_cache()
+        self.store.audit("admin", "dns cache cleared",
+                         detail=f"{removed} cached {'answer' if removed == 1 else 'answers'} removed")
+        if not removed:
+            self.done(request, "The appliance DNS cache was already empty. "
+                      "Client and upstream caches were not cleared.", "/diagnostics")
+        self.done(request, f"Cleared {removed} cached DNS {'answer' if removed == 1 else 'answers'}. "
+                  "Client and upstream caches were not cleared. Rules, logs and resolver settings were kept.",
+                  "/diagnostics")
+
     async def settings(self, request):
         env_default = config.format_upstream(self.cfg.upstream_ip, self.cfg.upstream_port)
         return self.render(request, "settings.html", dns=self.dns, calls_left=self.store.ai_calls_left(),
@@ -560,7 +680,7 @@ class Admin:
         self.store.set_learning(mode == "on")
         if mode == "on":
             self.done(request, "Learning mode is now on. Saved rules are kept; queries that strict mode would refuse are forwarded and logged. "
-                      "Successful lookups of unknown public names add exact-name allows. That is not a safety check.",
+                      "Waiting names and successful lookups of unknown public names add exact-name allows. Unsuccessful lookups are logged, not queued. That is not a safety check.",
                       "/settings", "warning")
         self.done(request, "Strict mode is now on. Saved rules, including names learned from successful lookups, apply again. "
                   "Devices may keep cached answers for a while.", "/settings")
@@ -572,7 +692,7 @@ class Admin:
         self.store.set_mode(wanted)
         if wanted == "learning":
             self.done(request, "Learning mode is now on. Saved rules are kept; queries that strict mode would refuse are forwarded and logged. "
-                      "Successful lookups of unknown public names add exact-name allows. That is not a safety check.",
+                      "Waiting names and successful lookups of unknown public names add exact-name allows. Unsuccessful lookups are logged, not queued. That is not a safety check.",
                       "/settings", "warning")
         if wanted == "blocklist":
             self.done(request, "Blocklist mode is now on. Valid unknown names resolve. Explicit denies and imported blocks still apply. "
@@ -608,6 +728,6 @@ class Admin:
         after = {"allow": f"It is still allowed by {state.rule} ({state.scope}).",
                  "deny": f"It is still denied by {state.rule} ({state.scope}).",
                  "unknown": ("Blocklist mode resolves the name unless another deny matches." if self.store.blocklist
-                             else "Learning mode forwards new queries and queues them for review." if self.store.learning
+                             else "Learning mode forwards new queries. Eligible public names become exact-name allows; unsuccessful lookups are logged." if self.store.learning
                              else "New queries are refused and queued for review.")}[state.action]
         self.done(request, f"Revoked the imported block for {row['name']}. {after}", "/rules?source=imported")

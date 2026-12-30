@@ -20,6 +20,7 @@ import dns.rdataclass
 import dns.rdatatype
 
 from . import names
+from .cache import AnswerCache
 from .config import Config
 from .limits import Buckets, client_key
 from .metrics import DnsMetrics
@@ -61,6 +62,7 @@ class DnsService:
         self.tasks: set[asyncio.Task] = set()
         self.udp = self.tcp = None
         self.metrics = DnsMetrics()
+        self.cache = AnswerCache()
 
     async def start(self):
         loop = asyncio.get_running_loop()
@@ -156,38 +158,53 @@ class DnsService:
         supported, busy = question.rdtype in SUPPORTED_TYPES, self.inflight >= MAX_INFLIGHT
         if verdict.action == "unknown":
             # Only an in-memory note: the database write and any AI review happen later, in other tasks.
-            if not listing:
-                self.store.enqueue(name, qtype, forwarded=observing and supported and not busy)
+            # Learning logs unsuccessful lookups instead of queueing them for review.
             if not observing and not listing:
+                self.store.enqueue(name, qtype, forwarded=False)
                 self.store.record(name, qtype, "unknown", "Not on the allowlist")
                 return self._refuse(reply, "Awaiting review")
         if not supported:
             self.store.record(name, qtype, "blocked", "Unsupported record type")
             return self._refuse(reply, "Unsupported record type")
-        if busy:
+        cached = self.cache.lookup(name, question.rdtype, self.store.upstream_generation)
+        if cached is None and busy:
             self.store.record(name, qtype, "error", "Too many upstream queries in flight")
             return reply.set_rcode(dns.rcode.SERVFAIL)
 
-        generation = self.store.upstream_generation
-        self.inflight += 1
-        forwarded_at = time.monotonic()
-        try:
-            response, generation = await self._forward(name, question.rdtype)
-        except (dns.exception.DNSException, OSError, EOFError, asyncio.TimeoutError) as exc:
-            self._note_upstream(generation, ok=False)
-            self.store.record(name, qtype, "error", f"Upstream {type(exc).__name__}")
-            return reply.set_rcode(dns.rcode.SERVFAIL)
-        finally:
-            # Include timeouts, SERVFAIL retries and the wait until a final NOERROR or NXDOMAIN.
-            self.metrics.observe_upstream((time.monotonic() - forwarded_at) * 1000)
-            self.inflight -= 1
+        if cached is not None:
+            response, generation = cached, self.store.upstream_generation
+        else:
+            generation = self.store.upstream_generation
+            cache_generation = self.cache.generation
+            self.inflight += 1
+            forwarded_at = time.monotonic()
+            try:
+                response, generation = await self._forward(name, question.rdtype)
+            except (dns.exception.DNSException, OSError, EOFError, asyncio.TimeoutError) as exc:
+                self._note_upstream(generation, ok=False)
+                reason = f"Upstream {type(exc).__name__}"
+                if observing:
+                    reason += "; Learning mode: unsuccessful lookup logged, not queued for review"
+                self.store.record(name, qtype, "error", reason)
+                return reply.set_rcode(dns.rcode.SERVFAIL)
+            finally:
+                # Include timeouts, SERVFAIL retries and the wait until a final NOERROR or NXDOMAIN.
+                self.metrics.observe_upstream((time.monotonic() - forwarded_at) * 1000)
+                self.inflight -= 1
+
+            rcode = response.rcode()
+            if rcode not in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
+                self._note_upstream(generation, ok=False)
+                reason = f"Upstream {dns.rcode.to_text(rcode)}"
+                if observing:
+                    reason += "; Learning mode: unsuccessful lookup logged, not queued for review"
+                self.store.record(name, qtype, "error", reason)
+                return reply.set_rcode(dns.rcode.SERVFAIL)
+            self._note_upstream(generation, ok=True)
+            # A clear or resolver change during this lookup must not refill the cache.
+            self.cache.store(name, question.rdtype, response, cache_generation, generation, self.cfg.max_ttl)
 
         rcode = response.rcode()
-        if rcode not in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
-            self._note_upstream(generation, ok=False)
-            self.store.record(name, qtype, "error", f"Upstream {dns.rcode.to_text(rcode)}")
-            return reply.set_rcode(dns.rcode.SERVFAIL)
-        self._note_upstream(generation, ok=True)
         try:
             # Mode and rules are read again here, so a switch to strict also stops queries in flight.
             # A new saved deny is logged in learning mode and enforced again once strict mode is back.
@@ -197,57 +214,64 @@ class DnsService:
                 name, question.rdtype, response, self.store.verdict, self.cfg.max_ttl,
                 self._learnable if observing or listing else None, observe=observing)
         except Blocked as exc:
-            for target in exc.unknown:
-                if self.store.verdict(target).action == "unknown":
-                    self.store.enqueue(target, qtype, via=name)
+            if not observing:
+                for target in exc.unknown:
+                    if self.store.verdict(target).action == "unknown":
+                        self.store.enqueue(target, qtype, via=name)
             self.store.record(name, qtype, "blocked", exc.reason)
             return self._refuse(reply, "Alias or answer not verified")
         reply.answer = answer
         reply.set_rcode(rcode)
-        for target in learned:
-            if observing:
-                self.store.enqueue(target, qtype, via=name, forwarded=True)
         notes = [dns.rcode.to_text(rcode)] if rcode else []
         verdict = self.store.verdict(name)
         would = []
         if observing and verdict.action == "deny":
             would.append(f"Would refuse in strict mode: {_deny_reason(verdict)}")
         elif observing and verdict.action != "allow":
-            notes.append("Learning mode: name awaits review; would refuse in strict mode")
+            notes.append("Learning mode: would refuse in strict mode")
         elif listing and verdict.action == "allow" and verdict.source == "manual":
             notes.append("Blocklist mode: administrator allow exception")
         elif listing and verdict.action != "allow":
             notes.append("Blocklist mode: no matching deny; resolved by default")
-        if learned and observing:
-            notes.append(f"Learning mode: alias target {learned[0]} awaits review")
-        elif learned and listing:
+        if learned and listing:
             notes.append(f"Blocklist mode: alias target {learned[0]} resolved by default")
         for target in observed:
             would.append(f"Would refuse in strict mode: alias target {target} is denied")
-        queued = []
-        # Persist later, and only after a verified NOERROR. NXDOMAIN, errors and would-block answers stay undecided.
+        queued, missed = [], []
+        # Persist later, and only after a verified NOERROR. Unsuccessful lookups are logged, not queued.
         if observing and rcode == dns.rcode.NOERROR and not would:
-            if verdict.action == "unknown" and self._learnable(name) and self.store.queue_learn(name):
-                queued.append(name)
+            if verdict.action == "unknown" and self._learnable(name):
+                (queued if self.store.queue_learn(name) else missed).append(name)
+            elif verdict.action == "unknown":
+                notes.append("Learning mode: name is not eligible for a learned allow")
             for target in learned:
-                if self.store.queue_learn(target, via=name):
-                    queued.append(target)
+                (queued if self.store.queue_learn(target, via=name) else missed).append(target)
+        elif observing and rcode == dns.rcode.NXDOMAIN and verdict.action == "unknown":
+            notes.append("Learning mode: unsuccessful lookup logged, not queued for review")
         if queued:
             notes.append("Learning mode: exact-name allow queued for " + ", ".join(queued[:3])
                          + ("..." if len(queued) > 3 else ""))
+        if missed:
+            notes.append("Learning mode: exact-name allow was not queued for " + ", ".join(missed[:3])
+                         + ("..." if len(missed) > 3 else ""))
         if would:
             notes = would + notes
         outcome = ("would-block" if would else
-                   "forwarded" if verdict.action != "allow" or (learned and observing) or queued else "allowed")
+                   "forwarded" if verdict.action != "allow" or (learned and observing) or queued or missed else "allowed")
         self.store.record(name, qtype, outcome, "; ".join(notes))
 
     def _learnable(self, target: str) -> bool:
         """Learning mode passes public alias targets only; a public name must not lead to an internal one."""
-        return not names.is_internal(target, self.cfg.internal_suffixes)
+        return names.can_learn(target, self.cfg.internal_suffixes)
 
     def isolate_upstreams(self):
-        """Drop health notes from the previous resolver list. This server keeps no answer cache."""
+        """Drop health notes and cached answers from the previous resolver list."""
         self.last_ok = self.last_error = None
+        self.cache.clear()
+
+    def clear_cache(self) -> int:
+        """Drop cached upstream answers only. Rules, logs and resolver settings stay."""
+        return self.cache.clear()
 
     def _note_upstream(self, generation, ok):
         if generation != self.store.upstream_generation:

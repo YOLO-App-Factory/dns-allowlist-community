@@ -26,12 +26,13 @@ To see learning mode, choose **Settings > Turn on learning mode**, then:
 ```sh
 dig @127.0.0.1 -p 5300 deep.example.com       # answered; after a moment it and its alias targets appear under Rules as Learned
 dig @127.0.0.1 -p 5300 shop.example.com       # answered, even though you denied it; the deny is kept and not learned over
-dig @127.0.0.1 -p 5300 missing.example.com    # NXDOMAIN; not learned, still waiting if it was unknown
+dig @127.0.0.1 -p 5300 missing.example.com    # NXDOMAIN; not learned, logged, not left in Pending
 ```
 
 The query log shows the first successful unknown name as "Forwarded" and the denied name as "Forwarded, would refuse".
-A successful lookup is not a safety check. **Return to strict mode**: learned names keep resolving, the denied name is
-refused again, and saved rules were not deleted.
+Pending stays empty. Names that were already waiting when you turned learning on become Learned allows. A successful
+lookup is not a safety check. **Return to strict mode**: learned names keep resolving, the denied name is refused again,
+and saved rules were not deleted. An unsuccessful lookup is refused again and queued then.
 
 To see blocklist mode, choose **Settings > Blocklist**, then:
 
@@ -42,6 +43,8 @@ dig @127.0.0.1 -p 5300 www.example.com        # answered; unknown names resolve 
 Paste `0.0.0.0 shop.example.com` under **Settings > Imported blocklist** and query `shop.example.com` again: `REFUSED`.
 The imported entry is listed under **Rules** as Imported. An administrator allow for that exact name is an exception.
 **Return to strict mode** afterwards if you want unknown names refused again. An upgrade does not turn blocklist mode on.
+
+To copy the trial policy, open **Transfer**, download JSON, then preview and confirm a merge on another signed-in dashboard. Learning mode skips pending names in that file.
 
 Remove the trial and its data with `trial down -v`.
 
@@ -73,12 +76,11 @@ file of your own, add it with another `-f` after `compose.yaml`.
 2. Add the denies you already know under **Rules**. They are kept, and learning mode logs when it would have applied them.
 3. Turn on learning mode and point one test device at the server ([LAN.md](LAN.md)). Use it normally for a few days.
    Learning mode forwards valid queries even when a saved rule would deny them. Check **Query log** for
-   "Forwarded, would refuse". Successful lookups of unknown public names add exact-name allows; that is not a safety
-   check. AI is not required for this.
-4. Review **Rules** for entries marked Learned, and work through anything still in **Pending** (private names, NXDOMAIN,
-   user requests, names you already decided). With `AI_MODE=background`, every still-queued name that is not withheld
-   is sent to OpenAI, up to the hourly limit. `off` or `manual` avoids that.
-5. Return to strict mode. Saved rules apply again, including names that were learned. Anything that did not resolve
-   successfully is refused and appears in Pending again. Deny or revoke a learned name if it should not stay allowed.
+   "Forwarded, would refuse", `NXDOMAIN` and resolver errors. Waiting names and successful lookups of unknown public
+   names add exact-name allows; that is not a safety check. Pending stays empty. AI is not required for this.
+4. Review **Rules** for entries marked Learned, and **Query log** for lookups that did not succeed or names that cannot
+   become rules. With `AI_MODE=background`, names are not left in Pending while learning is on.
+5. Return to strict mode. Saved rules apply again, including names that were learned. Anything that did not become a
+   learned allow is refused and appears in Pending again. Deny or revoke a learned name if it should not stay allowed.
 
 Learning mode stays on across restarts and updates until you switch it off.

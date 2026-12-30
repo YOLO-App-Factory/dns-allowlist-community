@@ -3,7 +3,7 @@
 {% block title %}History{% endblock %}
 {% block main %}
 <h1>History</h1>
-<p class="lead">Every decision, inventory change, setting and sign-in.</p>
+<p class="lead">Every decision, inventory change, setting, diagnostic action, policy transfer and sign-in.</p>
 <form class="filters" method="get"><label>Search domain <input type="search" name="q" value="{{ q }}" maxlength="253"></label><button class="btn">Apply</button></form>
 {% if rows %}<div class="card flush scroll"><table class="rows"><thead><tr><th>Time (UTC)</th><th>Action</th><th>Domain</th><th>By</th><th>Detail</th></tr></thead>
 <tbody>{% for r in rows %}<tr><td class="nowrap">{{ (r.ts|stamp)[:19] }}</td><td>{{ r.action|capitalize }}{% if r.scope %}<div class="sub">{{ r.scope }}</div>{% endif %}</td><td class="domain">{{ r.name }}</td><td>{{ r.actor }}</td><td>{{ r.detail }}</td></tr>{% endfor %}</tbody></table></div>

@@ -3,7 +3,7 @@
 {% block title %}Pending{% endblock %}
 {% block main %}
 <h1>Pending decisions</h1>
-<p class="lead">No rule covers these names. {{ "Learning mode forwards them. Names that resolve successfully and are eligible leave this list as exact-name allows; private or reserved names, NXDOMAIN, failed checks, user requests and names you already decided stay here for review." if learning else "Blocklist mode resolves names with no matching deny, so this list is mainly alias targets that still need a decision, user requests, and names found earlier." if blocklist else "They are refused until you decide." }} Allow and Deny here apply to the exact name only.</p>
+<p class="lead">{{ "Learning mode has no pending approvals. Eligible waiting names become exact-name allows. Unsuccessful lookups, refused answers and names that cannot become rules stay visible in the query log." if learning else "No rule covers these names. " ~ ("Blocklist mode resolves names with no matching deny, so this list is mainly alias targets that still need a decision, user requests, and names found earlier." if blocklist else "They are refused until you decide.") }} Allow and Deny here apply to the exact name only.</p>
 <form class="filters" method="get">
   <label>Search <input type="search" name="q" value="{{ q }}" maxlength="253"></label>
   <label>Sort by <select name="sort"><option value="recent">Last seen</option><option value="hits"{% if sort == "hits" %} selected{% endif %}>Number of queries</option></select></label>
@@ -41,6 +41,6 @@
 </form>
 {{ pager(paging) }}
 {% else %}
-<div class="card empty">{% if q %}No waiting name contains “{{ q }}”{{ " and was requested by users" if show }}.{% elif show %}No user requests are waiting.{% else %}Nothing is waiting. New names appear here as soon as a device asks for them.{% endif %}</div>
+<div class="card empty">{% if q %}No waiting name contains “{{ q }}”{{ " and was requested by users" if show }}.{% elif show %}No user requests are waiting.{% elif learning %}Nothing is waiting. Learning mode does not queue names for approval.{% else %}Nothing is waiting. New names appear here as soon as a device asks for them.{% endif %}</div>
 {% endif %}
 {% endblock %}

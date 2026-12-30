@@ -64,9 +64,10 @@ well. Clients that arrive through one proxy or gateway share a single request li
    including the alias targets of content networks.
    To avoid breaking the device meanwhile, you can turn on [learning mode](../README.md#learning-mode) for this phase,
    or later choose [blocklist mode](../README.md#blocklist-mode) if you want unknown names to resolve and only denies to apply.
-   It forwards valid queries, logs what saved rules would have refused, and adds exact-name allows for unknown public
-   names that resolve successfully. That is not a safety check: review Rules and deny anything that should not stay.
-   Return to strict once Pending has gone quiet. The mode applies to every device that uses this server.
+   It forwards valid queries, logs what saved rules would have refused, and adds exact-name allows for waiting names and
+   unknown public names that resolve successfully. Unsuccessful lookups are logged, not queued. That is not a safety
+   check: review Rules and deny anything that should not stay. Return to strict when the learned list looks complete.
+   The mode applies to every device that uses this server.
 2. Then change the DNS server that your router hands out by DHCP.
 3. **Do not add a second DNS server.** After a refusal many devices simply ask the other one, which skips the policy.
 4. Check IPv6. Routers often announce their own IPv6 DNS address, which is another way around.

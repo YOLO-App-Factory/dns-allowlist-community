@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Transfer{% endblock %}
+{% block main %}
+<h1>Transfer</h1>
+<p class="lead">Export or merge DNS policy as versioned JSON. The file can hold rules, pending names, imported blocks, or any combination of those. It never includes settings, query logs, History, credentials, client identifiers, trusted inventory or AI state.</p>
+{% if learning %}<div class="notice warning">Learning mode is on, so this server keeps no pending approvals. An import can still merge rules and imported blocks. Pending names in the file are skipped and are not queued for review. Return to strict mode first if you need to restore a pending list.</div>{% endif %}
+
+{% if preview %}
+<section class="card">
+  <h2>Import preview</h2>
+  <p>Nothing has been written yet. Confirming merges new entries only. Existing rules, pending names and imported blocks stay as they are when the file conflicts with them or already matches them.</p>
+  <dl>
+    <dt>Rules to add</dt><dd>{{ preview.plan.added.rules }}</dd>
+    <dt>Rules already present</dt><dd>{{ preview.plan.present.rules }}</dd>
+    <dt>Rule conflicts kept</dt><dd>{{ preview.plan.conflict.rules }}</dd>
+    <dt>Pending names to add</dt><dd>{{ preview.plan.added.pending }}</dd>
+    <dt>Pending already waiting</dt><dd>{{ preview.plan.present.pending }}</dd>
+    <dt>Pending skipped</dt><dd>{{ preview.plan.skipped.pending }}</dd>
+    <dt>Imported blocks to add</dt><dd>{{ preview.plan.added.imported }}</dd>
+    <dt>Imported already present</dt><dd>{{ preview.plan.present.imported }}</dd>
+  </dl>
+  {% if preview.plan.learning_pending_skipped %}<p class="notice warning">Learning mode has no pending approvals. {{ preview.plan.skipped.pending }} pending {{ "name" if preview.plan.skipped.pending == 1 else "names" }} in this file will be skipped. Rules and imported blocks can still be merged.</p>{% endif %}
+  {% if preview.subtree_allows %}<p class="notice warning">{{ preview.subtree_allows }} subtree {{ "allow" if preview.subtree_allows == 1 else "allows" }} would trust every name under {{ "that domain" if preview.subtree_allows == 1 else "those domains" }}. Shared suffixes such as co.uk or a hosting provider cover many unrelated owners.</p>{% endif %}
+  {% if preview.plan.pending_over_limit %}<p class="notice critical">This merge would exceed the review queue limit of {{ "{:,}".format(cfg.max_pending) }} names. Nothing will be imported.</p>{% endif %}
+  {% if preview.plan.imported_over_limit %}<p class="notice critical">This merge would exceed the imported-block limit of {{ "{:,}".format(import_limit) }} names. Nothing will be imported.</p>{% endif %}
+  {% set samples = preview.plan.samples("add") + preview.plan.samples("conflict") + preview.plan.samples("skip") %}
+  {% if samples %}
+  <div class="scroll"><table class="rows">
+    <thead><tr><th>Name</th><th>Section</th><th>Plan</th></tr></thead>
+    <tbody>{% for item in samples %}<tr>
+      <td class="domain">{{ item.name }}</td>
+      <td>{{ item.kind|capitalize }}</td>
+      <td>{{ item.status|capitalize }}<div class="sub">{{ item.detail }}</div></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="sub">The table shows a sample of additions, conflicts and skipped names.</p>
+  {% endif %}
+  {% if not preview.plan.blocked %}
+  <form method="post" action="/transfer/apply" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="preview" value="{{ preview.token }}">
+    <label class="check"><input type="checkbox" name="confirm" value="yes"> Merge these entries. Do not change settings, logs or existing conflicting rules. Imported metadata cannot approve a name or raise its trust.</label>
+    <div class="row"><button class="btn primary">Confirm merge</button> <a class="btn" href="/transfer">Cancel</a></div>
+  </form>
+  {% else %}
+  <p><a class="btn" href="/transfer">Back to Transfer</a></p>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Export</h2>
+  <p>Download the current rules, pending names and imported blocks. Learned and automatic allows keep their source so a later import does not treat them as administrator exceptions. Pending counts and timestamps are included; client addresses are not stored and cannot be exported.</p>
+  <form method="get" action="/transfer/export" class="stack">
+    <fieldset><legend>Include</legend>
+      <label class="check"><input type="checkbox" name="rules" value="1" checked> Rules (name, scope, action, source, note)</label>
+      <label class="check"><input type="checkbox" name="pending" value="1" checked> Pending names (counts and timestamps)</label>
+      <label class="check"><input type="checkbox" name="imported" value="1" checked> Imported blocks</label>
+    </fieldset>
+    <div class="row"><button class="btn primary">Download JSON</button></div>
+  </form>
+</section>
+<section class="card">
+  <h2>Import</h2>
+  <p>Upload or paste a version {{ 1 }} transfer file. The server checks the schema, size and counts first, then shows a preview. A merge adds missing entries only. It does not delete rules, overwrite a conflicting allow or deny, approve pending names, or turn learned allows into administrator exceptions.</p>
+  <p class="sub">At most {{ "{:,}".format(max_bytes) }} bytes, {{ "{:,}".format(max_rules) }} rules, {{ "{:,}".format(cfg.max_pending) }} pending names and {{ "{:,}".format(import_limit) }} imported blocks. Unknown fields, including settings or AI reviews, reject the whole file.</p>
+  <form method="post" action="/transfer/preview" class="stack" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>JSON file <input type="file" name="file" accept="application/json,.json"></label>
+    <label>Or paste JSON <textarea name="document" rows="10" maxlength="{{ max_bytes }}" spellcheck="false" autocapitalize="none" autocomplete="off" placeholder='{"format":"dnsallow-policy-transfer","version":1,"rules":[]}'></textarea></label>
+    <div class="row"><button class="btn primary">Preview import</button></div>
+  </form>
+</section>
+{% endblock %}

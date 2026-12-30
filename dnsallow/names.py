@@ -81,6 +81,14 @@ def is_internal(name: str, extra: tuple[str, ...] = ()) -> bool:
     return any(under(name, suffix) for suffix in extra)
 
 
+def can_learn(name: str, extra: tuple[str, ...] = ()) -> bool:
+    """True when a stored name may become an exact learned allow rule."""
+    try:
+        return parse(name) == name and not is_internal(name, extra)
+    except InvalidName:
+        return False
+
+
 def parse_public(text: str, internal: tuple[str, ...] = ()) -> str:
     """Stricter parse for names typed by people without an account: one public hostname, nothing else."""
     if "*" in text:

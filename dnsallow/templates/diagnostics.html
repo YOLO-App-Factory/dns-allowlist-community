@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Diagnostics{% endblock %}
+{% block main %}
+<h1>Diagnostics</h1>
+<section class="card">
+  <h2>DNS cache</h2>
+  <p>This appliance caches verified upstream answers in memory for at most {{ cfg.max_ttl }} seconds.
+    {% if cache_entries %}{{ "{:,}".format(cache_entries) }} cached {{ "entry" if cache_entries == 1 else "entries" }} right now.{% else %}The cache is empty.{% endif %}
+    Rules are checked on every query, including cache hits. A restart also empties the cache.</p>
+  <p class="sub">Clearing this cache makes the next lookup go to the upstream resolvers again. It does not clear caches on clients, browsers or upstream resolvers. Rules, imported blocks, pending names, query logs, History, and upstream settings stay as they are. Lookups already in flight may still finish, but their answers are not stored after the clear.</p>
+  <dl>
+    <dt>Cached answers</dt><dd>{{ "{:,}".format(cache_entries) }}</dd>
+    <dt>Longest cache TTL</dt><dd>{{ cfg.max_ttl }} s</dd>
+  </dl>
+  <form method="post" action="/diagnostics/cache" data-confirm="Clear the appliance DNS cache? Client and upstream caches are not cleared.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn">Clear DNS cache</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Policy transfer</h2>
+  <p>Export or merge DNS rules, pending names and imported blocks as a versioned JSON file. Settings, logs, credentials, client identifiers and AI state are not included.</p>
+  <p class="sub"><a href="/transfer">Open Transfer</a> to download a file, preview an import, and confirm a merge. Existing rules are never overwritten by a conflicting import.</p>
+</section>
+{% endblock %}

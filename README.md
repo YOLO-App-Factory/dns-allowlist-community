@@ -25,7 +25,7 @@ The server starts in **strict** mode. Learning and blocklist are optional, exclu
 | [Learning](#learning-mode) | Forwarded; successful public lookups can add exact-name allows | Observed, not enforced | Find out which names devices need before you enforce the list |
 | [Blocklist](#blocklist-mode) | Forwarded | Enforced, together with imported blocks | Pi-hole-style: resolve unknown names, refuse listed names |
 
-Learning mode is not protection. A successful lookup is not a safety check. Return to strict mode when Pending has gone quiet.
+Learning mode is not protection. A successful lookup is not a safety check. Return to strict mode after reviewing learned rules.
 
 ## Quick start
 
@@ -158,11 +158,13 @@ Imported entries are stored separately from rules you add yourself. They appear 
 
 Use it to find out which names your devices need before you enforce the list. While it is on, the server is
 **observation-only** for saved denies: valid supported queries are forwarded whether the name is allowed, denied or still
-unknown, including when an alias target is denied. After a successful, verified lookup, previously unknown public names
-are saved as exact-name allows, including public alias targets needed for that answer. Saved denies stay in the database
-and apply again as soon as you return to strict mode. An administrator switches it under **Settings**; there is no
-environment variable. The choice is stored in the database, survives restarts and is recorded in History. While it is on,
-every dashboard page says so. AI is not required.
+unknown, including when an alias target is denied. There are **no pending approvals**. When you turn learning on, and on
+startup if it is already on, eligible names already waiting — including names held after a dismiss or revoke, and portal
+requests — become audited exact-name allows. After a successful, verified lookup, previously unknown public names are
+saved the same way, including public alias targets needed for that answer. Unsuccessful lookups are logged and are not
+queued for review. Saved denies stay in the database and apply again as soon as you return to strict mode. An
+administrator switches it under **Settings**; there is no environment variable. The choice is stored in the database,
+survives restarts and is recorded in History. While it is on, every dashboard page says so. AI is not required.
 
 | Situation | Strict (default) | Learning |
 |---|---|---|
@@ -170,23 +172,25 @@ every dashboard page says so. AI is not required.
 | Alias target denied by a saved rule | `REFUSED` | Forwarded and answered; logged as would refuse; nothing in that answer is learned |
 | Name without a rule, successful `NOERROR` | `REFUSED`, queued | Forwarded; exact-name allow queued if the name is eligible |
 | Unknown public alias target of a successful answer | `REFUSED`, queued | Answered; exact-name allow queued if eligible |
-| `NXDOMAIN` for a name without a rule | `REFUSED`, queued; not forwarded | Forwarded; not learned; stays pending |
-| Unknown or denied internal alias target (single-label, `.lan`, `INTERNAL_SUFFIXES`, ...) | `REFUSED` | `REFUSED` until that target is allowed; not learned |
-| Failed answer check or unsupported type | `REFUSED` | `REFUSED`; not learned |
+| `NXDOMAIN` for a name without a rule | `REFUSED`, queued; not forwarded | Forwarded; not learned; logged, not queued |
+| Unknown or denied internal alias target (single-label, `.lan`, `INTERNAL_SUFFIXES`, ...) | `REFUSED` | `REFUSED` until that target is allowed; not learned; not queued |
+| Failed answer check or unsupported type | `REFUSED` | `REFUSED`; not learned; logged |
 | Resolver discovery (`resolver.arpa`) | `REFUSED` | `REFUSED` |
 | Firefox `use-application-dns.net` | `NXDOMAIN`, not forwarded | `NXDOMAIN`, not forwarded |
 
 - **It is not protection.** Saved denies are not enforced, so a denied or unknown malicious name can resolve.
-- **A successful lookup is not a safety check.** Learning trusts that the name resolved through your chosen upstream.
-  Anyone who can query this server while learning is on can cause an eligible name to be allowed. A name can later change
-  owner or content. Review **Rules** (source **Learned**) and **History**, and deny or revoke anything that should not stay.
-- **Would-block decisions are logged.** The query log marks those answers "Forwarded, would refuse" and names the rule or
-  alias that strict mode would apply. Successful unknown names appear as "Forwarded" and note that an exact-name allow was
-  queued.
-- **What is never learned.** Explicit denies are not overwritten or superseded. Private and reserved names (single-label,
-  `.lan`, built-in special-use suffixes, `INTERNAL_SUFFIXES`) are not learned. `NXDOMAIN`, `SERVFAIL`, timeouts and bogus
-  or unverified answers are not learned. A name an administrator dismissed, revoked or denied is held and is not learned
-  again. A name waiting as a user request stays for you to decide.
+- **A successful lookup is not a safety check.** Learning trusts that the name resolved through your chosen upstream, and
+  waiting public names are allowed even without a fresh lookup. Anyone who can query this server while learning is on, or
+  who asked through the portal, can cause an eligible name to be allowed. A name can later change owner or content.
+  Review **Rules** (source **Learned**) and **History**, and deny or revoke anything that should not stay.
+- **Would-block decisions and failures are logged.** The query log marks would-block answers "Forwarded, would refuse"
+  and names the rule or alias that strict mode would apply. Successful unknown names appear as "Forwarded" and note that
+  an exact-name allow was queued. `NXDOMAIN`, resolver errors, refused answers and names that cannot become rules stay
+  visible in the query log.
+- **What is never learned.** Explicit denies and other administrator rules are not overwritten or superseded. Malformed
+  names, private and reserved names (single-label, `.lan`, built-in special-use suffixes, `INTERNAL_SUFFIXES`) are not
+  turned into rules. `NXDOMAIN`, `SERVFAIL`, timeouts and bogus or unverified answers from a new lookup are not learned.
+  Those unsuccessful lookups do not need review while learning is on.
 - **Special canaries stay in force.** Resolver discovery is always refused, so clients cannot use this server to find a
   resolver that skips it. Firefox's `use-application-dns.net` check still gets `NXDOMAIN` and is not sent upstream, which
   asks Firefox not to turn on DoH by default.
@@ -196,15 +200,15 @@ every dashboard page says so. AI is not required.
   name, that is the answer learning mode observes. A public name may also resolve to a private address, so choose
   resolvers with DNS rebinding protection. An unapproved internal alias target is still refused here so a public name
   cannot lead to an internal one.
-- **Queries do not wait for the write or for AI.** A query only adds a note in memory. Allows, pending names and log rows
-  are saved in batches about once a second. The learn queue is bounded. If it or the database cannot take a name, the
-  query is still forwarded, the name is not auto-allowed, and Overview says so. Eligible names that were saved leave
-  Pending; everything else stays visible for review.
+- **Queries do not wait for the write or for AI.** A query only adds a note in memory. Allows and log rows are saved in
+  batches about once a second. The learn queue is bounded. If it or the database cannot take a name, the query is still
+  forwarded, the name is not auto-allowed, Overview says so, and the query log records the miss.
 - **LAN access, rate limits and dashboard rebinding checks are unchanged.** Only `ALLOWED_CLIENTS` may query. The dashboard
   still checks the `Host` header.
 - **Returning to strict** takes effect at once for new queries and for those in flight. Saved allows, including names
-  learned from successful lookups, and saved denies apply again. Devices may keep earlier answers for up to `MAX_TTL`,
-  and existing connections stay open. Names already queued to learn are still saved if they remain eligible.
+  learned while learning was on, and saved denies apply again. Devices may keep earlier answers for up to `MAX_TTL`,
+  and existing connections stay open. Names already queued to learn are still saved if they remain eligible. Unknown
+  names that were not learned, including unsuccessful lookups, are refused and queued again.
 
 ## Request portal
 
@@ -215,8 +219,9 @@ address and port as the dashboard, without an account. [docs/LAN.md](docs/LAN.md
 only supplies addresses and cannot redirect HTTPS: if this server answered with its own address, the browser would
 reject the certificate, which is not valid for that site. This server does not intercept TLS or return false addresses.
 
-- **An administrator always decides.** A request joins Pending with a "Requested by users" badge and count, and Pending
-  can show only these. A requested name is never approved automatically, even with `AUTO_APPROVE=true`.
+- **An administrator always decides in strict and blocklist mode.** A request joins Pending with a "Requested by users"
+  badge and count, and Pending can show only these. A requested name is never approved by `AUTO_APPROVE=true`. While
+  learning mode is on, an eligible public request becomes an exact learned allow instead of waiting in Pending.
 - **Existing decisions stay.** Asking for an allowed or denied name changes nothing and queues nothing. The page says
   which it is, so anyone who can open it can find out whether a name is allowed or denied.
 - **Not sent to AI automatically.** `AI_MODE=background` skips a name while it is waiting as a user request; you can still
@@ -281,6 +286,33 @@ Keep this server on a trusted LAN. It is not a public DNS service and not a publ
 - Keep the host's own system DNS on a different resolver so image pulls and updates do not depend on this allowlist.
 
 The step-by-step rollout, including the request portal and going back to the previous router DNS settings, is in [docs/LAN.md](docs/LAN.md).
+
+## Diagnostics
+
+Signed-in **Diagnostics** shows how many upstream answers this appliance currently holds in memory. **Clear DNS cache**
+is a signed-in, CSRF-protected POST. It empties only that cache and is recorded in History. Rules, imported blocks,
+pending names, query logs and upstream settings are unchanged. Lookups already in flight may still finish for the
+waiting client, but their answers are not stored after the clear.
+
+The button does not clear caches on clients, browsers or upstream resolvers. A deny or revoke still applies at once
+on this server because policy is checked on cache hits; devices may keep an earlier answer until its TTL expires.
+
+Signed-in **Transfer** exports and merges DNS policy. See [Policy transfer](#policy-transfer).
+
+The same checks apply to `UPSTREAM_DNS` and to Settings: unicast addresses only, and a resolver that points back at this
+appliance's DNS port is refused.
+
+## Policy transfer
+
+Signed-in **Transfer** downloads or merges a versioned JSON file of DNS policy. Export can include rules, pending names, imported blocks, or any combination of those. The file holds names, scope and action, rule source and notes, imported-block scope, and pending counts and timestamps. It does not include settings, query logs, History, credentials, session data, client identifiers, trusted inventory or AI state.
+
+Import is a merge. The dashboard checks the file against a strict schema, size limit and count limits, then shows a preview. Nothing is written until you confirm. The merge adds missing entries only. It does not delete existing rules, overwrite a conflicting allow or deny for the same name and scope, change an existing rule's source, or replace counts on a name that is already waiting. A name that a rule already decides is not queued. Imported notes, sources and pending metadata cannot approve a name, add inventory, or turn a learned or automatic allow into an administrator exception.
+
+The format name is `dnsallow-policy-transfer` and the current version is `1`. Unknown fields, a later version, duplicate keys, invalid names, or extra sections such as settings reject the whole file. The upload is limited to 1,000,000 bytes, 20,000 rules, `MAX_PENDING` waiting names and 10,000 imported blocks. A merge that would exceed the pending or imported-block limit is refused as a whole.
+
+Learning mode still has no pending approvals. If it is on, Transfer says so, rules and imported blocks can still be merged, and pending names in the file are skipped. Return to strict mode first to restore a pending list. Import and export need a signed-in session and a CSRF token, and both are recorded in History.
+
+The SQLite copy described under Operations is the backup that also keeps logs, settings and credentials.
 
 ## Backup, restore and rollback
 

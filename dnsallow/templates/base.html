@@ -14,7 +14,7 @@
 <header class="side">
   <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="28" height="28">DNS Allowlist</a>
   <nav aria-label="Main">
-    {% for href, label in [("/", "Overview"), ("/pending", "Pending"), ("/rules", "Rules"), ("/inventory", "Trusted inventory"), ("/queries", "Query log"), ("/history", "History"), ("/settings", "Settings")] %}
+    {% for href, label in [("/", "Overview"), ("/pending", "Pending"), ("/rules", "Rules"), ("/inventory", "Trusted inventory"), ("/queries", "Query log"), ("/history", "History"), ("/diagnostics", "Diagnostics"), ("/transfer", "Transfer"), ("/settings", "Settings")] %}
     <a href="{{ href }}"{% if path == href or (href == "/pending" and path == "/review") %} aria-current="page"{% endif %}>{{ label }}{% if href == "/pending" and pending_total %}<span class="count">{{ pending_total }}</span>{% endif %}</a>
     {% endfor %}
   </nav>
@@ -22,7 +22,7 @@
 </header>
 <main id="main">
   {% if flash %}<div class="notice {{ flash[0] }}" role="status">{{ flash[1] }}</div>{% endif %}
-  {% if learning %}<div class="notice warning">Learning mode is on: observation only. Valid queries are forwarded even when a saved rule would deny them. Would-block decisions are logged. Successful lookups of unknown public names add exact-name allows; that is not a safety check. Review learned rules and deny anything that should not stay. Strict mode will enforce saved rules again. <a href="/settings">Change this in Settings</a></div>{% endif %}
+  {% if learning %}<div class="notice warning">Learning mode is on: observation only. Valid queries are forwarded even when a saved rule would deny them. Would-block decisions are logged. Waiting names and successful lookups of unknown public names add exact-name allows; that is not a safety check. Unsuccessful lookups are logged, not queued for review. Review learned rules and deny anything that should not stay. Strict mode will enforce saved rules again. <a href="/settings">Change this in Settings</a></div>{% endif %}
   {% if blocklist %}<div class="notice warning">Blocklist mode is on: valid unknown names resolve. Explicit denies and imported blocks still apply to the queried name and to alias targets. An administrator allow is an exception; a learned or automatic allow does not override an imported block. Answer checks, rebinding safeguards, client limits and rate limits still apply. <a href="/settings">Change this in Settings</a></div>{% endif %}
   {% block main %}{% endblock %}
 </main>

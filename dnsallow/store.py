@@ -186,6 +186,12 @@ class Store:
         self.dropped_log = 0
         self.dropped_learn = 0
         self.write_failed = False
+        if self.learning:
+            try:
+                self.promote_learning_pending()
+            except sqlite3.Error:
+                self.write_failed = True
+                log.error("pending names could not be promoted while learning mode was already on")
 
     # -- plumbing ---------------------------------------------------------
     @contextmanager
@@ -256,7 +262,7 @@ class Store:
 
     def queue_learn(self, name: str, via: str = "") -> bool:
         """Remember a name that resolved successfully in learning mode. The rule is written later."""
-        if names.is_internal(name, self.cfg.internal_suffixes):
+        if not names.can_learn(name, self.cfg.internal_suffixes):
             return False
         if self.policy.evaluate(name).action != "unknown":
             return False
@@ -270,7 +276,9 @@ class Store:
         return True
 
     def enqueue(self, name: str, qtype: str, via: str = "", forwarded: bool = False):
-        """Queue a name for review. `forwarded` marks a request that learning mode let through."""
+        """Queue a name for review. Learning mode does not keep pending approvals."""
+        if self.learning:
+            return
         now = _now()
         item = self._pending.get(name)
         if item is None:
@@ -286,33 +294,36 @@ class Store:
 
     def flush(self):
         if not (self._pending or self._log or self._stats or self._learn):
+            if self.learning:
+                self.promote_learning_pending()
             return
         dropped = 0
         learned = False
         try:
             with self.tx():
-                size = self.one("SELECT count(*) FROM pending")[0]
-                for name, item in self._pending.items():
-                    if self.policy.evaluate(name).action != "unknown":
-                        continue
-                    old = self.one("SELECT qtypes FROM pending WHERE name=?", name)
-                    if old:
-                        types = ",".join(sorted(set(filter(None, old[0].split(","))) | item["qtypes"]))
-                        self.db.execute(
-                            "UPDATE pending SET last_seen=?, hits=hits+?, forwarded=forwarded+?, qtypes=?,"
-                            " via=CASE WHEN ?='' THEN via ELSE ? END WHERE name=?",
-                            (item["last"], item["hits"], item["forwarded"], types, item["via"], item["via"], name),
-                        )
-                    elif size < self.cfg.max_pending:
-                        size += 1
-                        self.db.execute(
-                            "INSERT INTO pending(name,first_seen,last_seen,hits,qtypes,via,forwarded)"
-                            " VALUES(?,?,?,?,?,?,?)",
-                            (name, item["first"], item["last"], item["hits"],
-                             ",".join(sorted(item["qtypes"])), item["via"], item["forwarded"]),
-                        )
-                    else:
-                        dropped += 1
+                if not self.learning:
+                    size = self.one("SELECT count(*) FROM pending")[0]
+                    for name, item in self._pending.items():
+                        if self.policy.evaluate(name).action != "unknown":
+                            continue
+                        old = self.one("SELECT qtypes FROM pending WHERE name=?", name)
+                        if old:
+                            types = ",".join(sorted(set(filter(None, old[0].split(","))) | item["qtypes"]))
+                            self.db.execute(
+                                "UPDATE pending SET last_seen=?, hits=hits+?, forwarded=forwarded+?, qtypes=?,"
+                                " via=CASE WHEN ?='' THEN via ELSE ? END WHERE name=?",
+                                (item["last"], item["hits"], item["forwarded"], types, item["via"], item["via"], name),
+                            )
+                        elif size < self.cfg.max_pending:
+                            size += 1
+                            self.db.execute(
+                                "INSERT INTO pending(name,first_seen,last_seen,hits,qtypes,via,forwarded)"
+                                " VALUES(?,?,?,?,?,?,?)",
+                                (name, item["first"], item["last"], item["hits"],
+                                 ",".join(sorted(item["qtypes"])), item["via"], item["forwarded"]),
+                            )
+                        else:
+                            dropped += 1
                 self.db.executemany(
                     "INSERT INTO query_log(ts,name,qtype,outcome,reason) VALUES(?,?,?,?,?)", self._log
                 )
@@ -332,6 +343,8 @@ class Store:
         self._learn.clear()
         if learned:
             self._policy_changed()
+        if self.learning:
+            self.promote_learning_pending()
 
     def _upgrade_rule_sources(self):
         self.db.execute(
@@ -349,41 +362,81 @@ class Store:
         self.db.execute("DROP TABLE rules")
         self.db.execute("ALTER TABLE rules_new RENAME TO rules")
 
+    def _learn_eligible(self, name: str, policy: Policy) -> bool:
+        """Learned allows never replace a deny, an imported block, or another administrator rule."""
+        return names.can_learn(name, self.cfg.internal_suffixes) and policy.evaluate(name).action == "unknown"
+
+    def _add_learned_rule(self, name: str, note: str, policy: Policy | None = None) -> bool:
+        if policy is None:
+            policy = Policy(self.all("SELECT name, scope, action, source FROM rules"),
+                            self.all("SELECT name, scope FROM imported_blocks"))
+        if not self._learn_eligible(name, policy):
+            return False
+        inserted = self.db.execute(
+            "INSERT OR IGNORE INTO rules(name,scope,action,source,note,created_at) VALUES(?,?,?,?,?,?)",
+            (name, "exact", "allow", "learn", note[:300], _now()),
+        ).rowcount
+        if not inserted:
+            return False
+        self._audit("system", "allow", name, "exact", note)
+        policy.sets["allow", "exact"].add(name)
+        return True
+
     def _persist_learned(self) -> bool:
         """Insert exact-name allows for queued learning results. Administrator decisions win."""
         added = False
         policy = Policy(self.all("SELECT name, scope, action, source FROM rules"),
                         self.all("SELECT name, scope FROM imported_blocks"))
         for name, via in self._learn.items():
-            if names.is_internal(name, self.cfg.internal_suffixes):
-                continue
-            if policy.evaluate(name).action != "unknown":
-                continue
-            if self.one("SELECT 1 FROM auto_hold WHERE name=?", name):
-                continue
-            requested = self.one("SELECT requests FROM pending WHERE name=?", name)
-            if requested and requested["requests"]:
-                continue
             note = (f"Learned alias target of {via} after a successful query in learning mode"
                     if via else "Learned from a successful query in learning mode")
-            inserted = self.db.execute(
-                "INSERT OR IGNORE INTO rules(name,scope,action,source,note,created_at) VALUES(?,?,?,?,?,?)",
-                (name, "exact", "allow", "learn", note[:300], _now()),
-            ).rowcount
-            if inserted:
-                self._audit("system", "allow", name, "exact", note)
+            if self._add_learned_rule(name, note, policy):
                 added = True
-                policy.sets["allow", "exact"].add(name)
         return added
+
+    def promote_learning_pending(self):
+        """Turn waiting names into learned allows while learning is on. Ineligible names are not kept for review."""
+        if not self.learning:
+            return
+        waiting = [row["name"] for row in self.all("SELECT name FROM pending")]
+        waiting.extend(name for name in self._pending if name not in waiting)
+        if not waiting and not self._pending:
+            return
+        note = "Learned from a waiting name because learning mode was on"
+        added = False
+        with self.tx():
+            policy = Policy(self.all("SELECT name, scope, action, source FROM rules"),
+                            self.all("SELECT name, scope FROM imported_blocks"))
+            for name in waiting:
+                if self._add_learned_rule(name, note, policy):
+                    added = True
+            self.db.execute("DELETE FROM pending")
+        self._pending.clear()
+        if added:
+            self._policy_changed()
 
     # -- request portal -----------------------------------------------------
     def request_access(self, name: str) -> str:
-        """Queue a name a person asked for. Returns allowed, denied, queued or full; never changes a decision."""
+        """Queue a name a person asked for. Returns allowed, denied, queued or full.
+        Strict and blocklist never change a decision. Learning allows an eligible unknown public name.
+        """
         action = self.verdict(name).action
         if action == "deny":
             return "denied"
         if action == "allow" or (self.blocklist and action == "unknown"):
             return "allowed"
+        if self.learning:
+            with self.tx():
+                added = self._add_learned_rule(name, "Learned from a request while learning mode was on")
+            if added:
+                self._policy_changed()
+                return "allowed"
+            action = self.verdict(name).action
+            if action == "deny":
+                return "denied"
+            if action == "allow":
+                return "allowed"
+            return "queued"
         now = _now()
         with self.tx():
             row = self.one("SELECT requests FROM pending WHERE name=?", name)
@@ -476,6 +529,7 @@ class Store:
         if mode == self.dns_mode:
             return False
         previous = self.dns_mode
+        self.flush()
         with self.tx():
             self.db.execute("INSERT INTO meta VALUES('dns_mode',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                             (mode,))
@@ -488,6 +542,8 @@ class Store:
         self.dns_mode = mode
         self.learning = mode == "learning"
         self.blocklist = mode == "blocklist"
+        if self.learning:
+            self.promote_learning_pending()
         return True
 
     def _env_upstreams(self):

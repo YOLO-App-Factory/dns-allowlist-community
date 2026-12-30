@@ -5,7 +5,7 @@
 {% if store.write_failed %}<div class="notice critical">The database cannot be written. Saved rules are unchanged, but new activity is not being saved. Check free disk space.</div>{% endif %}
 {% if store.dropped_pending %}<div class="notice warning">The review queue is full. {{ store.dropped_pending }} requests for new names were not queued since the last restart. Decide or dismiss some names to make room.</div>{% endif %}
 {% if store.dropped_log %}<div class="notice warning">{{ store.dropped_log }} query log entries were skipped during traffic peaks since the last restart. Query handling continued.</div>{% endif %}
-{% if store.dropped_learn %}<div class="notice warning">{{ store.dropped_learn }} successful names were not queued for automatic allow during traffic peaks since the last restart. They stay in Pending if the review queue had room.</div>{% endif %}
+{% if store.dropped_learn %}<div class="notice warning">{{ store.dropped_learn }} successful names were not queued for automatic allow during traffic peaks since the last restart. Those misses are also recorded in the query log.</div>{% endif %}
 {% if dns.last_error and (not dns.last_ok or dns.last_error > dns.last_ok) %}<div class="notice critical">The last query to the upstream resolvers failed {{ dns.last_error|ago }}. Allowed names may not resolve.</div>{% endif %}
 {% if cfg.ai_mode != "off" and ai_problem %}<div class="notice warning">AI review is unavailable: {{ ai_problem }}. Names stay in the queue for you to decide.</div>{% endif %}
 

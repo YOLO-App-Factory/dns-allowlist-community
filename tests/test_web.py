@@ -10,7 +10,8 @@ from dnsallow import auth
 
 
 async def test_everything_requires_sign_in(box, browser):
-    for path in ("/", "/pending", "/rules", "/inventory", "/queries", "/history", "/settings", "/review?name=a.com"):
+    for path in ("/", "/pending", "/rules", "/inventory", "/queries", "/history", "/diagnostics", "/transfer",
+                 "/transfer/export?rules=1", "/settings", "/review?name=a.com"):
         await browser.get(path, allow_redirects=False)
         assert browser.status == 303 and browser.headers["Location"] == "/login"
     await browser.post("/rules/add", token="x", name="www.example.com", action="allow")
@@ -109,7 +110,7 @@ async def test_every_page_renders_and_escapes(tmp_path):
         box.store.save_review("n1.example.com", "ok", category="phishing", confidence="low",
                               signals=["other"], rationale="<img src=x>")
         for path in ("/", "/pending", "/pending?page=2&sort=hits&q=n", "/pending?page=junk", "/rules", "/inventory",
-                     "/queries", "/queries?outcome=unknown&page=999", "/history", "/settings",
+                     "/queries", "/queries?outcome=unknown&page=999", "/history", "/diagnostics", "/transfer", "/settings",
                      "/review?name=n1.example.com", "/review?name=www.example.com", "/review?name=%3Cx%3E"):
             text = await browser.get(path)
             assert browser.status == 200, path

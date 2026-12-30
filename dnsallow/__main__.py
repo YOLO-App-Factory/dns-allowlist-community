@@ -40,7 +40,8 @@ async def serve(cfg: config.Config):
                  cfg.ai_mode, "on" if cfg.auto_approve else "off")
         if store.learning:
             log.warning("learning mode is on: observation only; saved rules are kept but not enforced; "
-                        "successful public lookups can add exact-name allows")
+                        "waiting names and successful public lookups can add exact-name allows; "
+                        "there are no pending approvals")
         if store.blocklist:
             log.warning("blocklist mode is on: unknown names resolve; explicit denies and imported blocks still apply")
         if store.password_hash() is None:
