@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Request access · DNS Allowlist</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="center">
+<main class="card login">
+  <img src="/static/icon.svg" alt="" width="44" height="44">
+  <h1>Request access to a site</h1>
+  <p>If a site does not load on this network, its domain may not be approved yet. Ask for it here and an administrator will decide.</p>
+  {% if message %}<div class="notice {{ kind }}" role="{{ 'alert' if kind == 'critical' else 'status' }}">{{ message }}</div>{% endif %}
+  <form method="post" action="{{ action }}" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Domain name
+      <input name="name" value="{{ name }}" placeholder="www.wikipedia.org" required maxlength="254" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+    <button class="btn primary">Send request</button>
+  </form>
+  <p class="sub">Enter only the domain, without https:// or anything after a slash. The administrator sees the domain and how often it was requested, not who asked.</p>
+  <p class="sub">Bookmark this page. Blocked sites show a browser error and cannot send you here.</p>
+</main>
+</body>
+</html>

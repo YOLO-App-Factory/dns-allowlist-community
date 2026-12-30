@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block main %}
+<h1>Settings</h1>
+<section class="card"><h2>DNS mode</h2>
+  <p>{% if learning %}<span class="badge warning">Learning</span> Observation only for saved denies. Valid supported queries are forwarded. Successful lookups of unknown public names add exact-name allows.
+  {% elif blocklist %}<span class="badge warning">Blocklist</span> Valid unknown names resolve. Explicit denies and imported blocks still apply. Administrator allows are exceptions.
+  {% else %}<span class="badge good">Strict</span> Saved rules are enforced. Names without a rule are refused and queued for review.{% endif %}</p>
+  <p class="sub">Strict allowlist mode is the default and stays in force after an upgrade until you choose otherwise. Learning mode finds out which names your devices need before you enforce the list. While it is on, a saved deny — including an alias deny — does not stop a valid query. The query log shows what strict mode would have refused. After a successful, verified lookup, an unknown public name and any public alias targets it needed are queued for exact-name allow rules. Those writes happen in the background and do not delay DNS. A successful lookup is not evidence that a site is safe: anyone who can query this server during learning can cause a name to be allowed, and a name can later change owner or content. Private and reserved names, NXDOMAIN, failed answer checks, names covered by a deny, names you dismissed or revoked, and names waiting as user requests are not learned. AI is not required. Learned rules appear under Rules as Learned and in History; deny or revoke them there. Names that were not learned stay in Pending.</p>
+  <p class="sub">Blocklist mode is optional and Pi-hole-style: a valid name with no matching deny is forwarded. Explicit administrator denies and imported blocks refuse the queried name and any alias target they match. An administrator allow is an exception to an imported block. A name that learning or automatic approval allowed does not override an imported block. Rate limits, LAN client limits, privacy, answer checks, and the Firefox and resolver-discovery canaries still apply. Unapproved internal alias targets are still refused so a public name cannot lead to an internal one. The choice is kept across restarts. Modes are exclusive.</p>
+  <form method="post" action="/mode" class="stack"{% if not learning and not blocklist %} data-confirm="Change the DNS mode? Learning forwards names a saved rule would deny. Blocklist mode resolves unknown names and enforces denies."{% endif %}>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset><legend>Mode</legend>
+      <label class="check"><input type="radio" name="mode" value="strict"{% if dns_mode == "strict" %} checked{% endif %}> Strict allowlist (default)</label>
+      <label class="check"><input type="radio" name="mode" value="learning"{% if learning %} checked{% endif %}> Learning</label>
+      <label class="check"><input type="radio" name="mode" value="blocklist"{% if blocklist %} checked{% endif %}> Blocklist</label>
+    </fieldset>
+    <div class="row"><button class="btn primary">Save mode</button></div>
+  </form>
+  {% if learning %}<form method="post" action="/learning"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" name="mode" value="off">Return to strict mode</button></form>
+  {% elif not blocklist %}<form method="post" action="/learning"{% if not learning %} data-confirm="Forward valid queries even when a saved rule would deny them, and add exact-name allows for unknown public names that resolve successfully?"{% endif %}><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" name="mode" value="on">Turn on learning mode</button></form>{% endif %}
+</section>
+<section class="card"><h2>Imported blocklist</h2>
+  <p>{% if imported %}<span class="badge info">Imported</span> {{ "{:,}".format(imported) }} names, kept separate from rules you add yourself. <a href="/rules?source=imported">Review imported entries</a>.{% else %}No imported entries. Paste a list only if you want one; nothing is downloaded.{% endif %}</p>
+  <p class="sub">Paste a hosts file or a domain list. This server does not fetch a URL and does not ship a default feed. Hosts-file lines and bare domain names become exact imported blocks. A line such as <code>||ads.example.com^</code> or <code>*.ads.example.com</code> covers that name and everything under it. Comments, blank lines and local hosts-file names such as localhost are skipped. At most {{ "{:,}".format(import_limit) }} imported names are kept. In strict mode an imported block is a deny. In blocklist mode it blocks unless an administrator allow covers the name. Learned allows do not lift it. A later paste adds names; it does not remove earlier imported entries.</p>
+  <form method="post" action="/blocklist/import" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Hosts or domain list <textarea name="list" rows="8" maxlength="60000" spellcheck="false" autocapitalize="none" autocomplete="off" placeholder="0.0.0.0 ads.example.com&#10;||tracker.example.net^&#10;metrics.example.org"></textarea></label>
+    <div class="row"><button class="btn primary">Import pasted list</button></div>
+  </form>
+  {% if imported %}
+  <form method="post" action="/blocklist/clear" data-confirm="Remove every imported blocklist entry? Administrator rules stay."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn danger">Remove all imported entries</button></form>
+  {% endif %}
+</section>
+<section class="card"><h2>Upstream resolvers</h2>
+  <p>{% if store.upstreams_saved %}<span class="badge info">Saved</span> Using the list stored in Settings.{% else %}<span class="badge">Environment</span> Using <code>UPSTREAM_DNS</code> ({{ env_default }}).{% endif %}
+    Resolvers are tried in order. A timeout or error moves on to the next one. Each query waits at most {{ deadline }} seconds in total.</p>
+  <p class="sub">Enter literal IPv4 or IPv6 addresses, with an optional port, one per line. Host names are not accepted. A resolver that points back at this server is refused. The change applies at once, without a restart. This server keeps no answer cache; devices may keep answers they already have. The environment default remains {{ env_default }} until you change <code>UPSTREAM_DNS</code> and restart.</p>
+  <form method="post" action="/upstreams" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Resolvers <textarea name="servers" rows="4" maxlength="400" spellcheck="false" autocapitalize="none" autocomplete="off">{{ resolver_text }}</textarea></label>
+    <div class="row"><button class="btn primary">Save resolvers</button></div>
+  </form>
+  {% if store.upstreams_saved %}
+  <form method="post" action="/upstreams/reset" data-confirm="Use the environment default {{ env_default }} again?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Use environment default</button></form>
+  {% endif %}
+  <dl>
+    <dt>Last answer</dt><dd>{{ dns.last_ok|ago }}</dd>
+    <dt>Last failure</dt><dd>{{ dns.last_error|ago }}</dd>
+  </dl>
+</section>
+<p class="lead">The settings below are read from environment variables at startup. Edit <code>.env</code> and restart to change them.</p>
+<div class="cols">
+<section class="card"><h2>DNS</h2><dl>
+  <dt>Upstream resolvers</dt><dd>{% for pair in store.upstreams %}{{ pair|resolver }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+  <dt>Accepted clients</dt><dd>{{ cfg.allowed_clients|join(", ") }}</dd>
+  <dt>Rate limit</dt><dd>{{ cfg.client_qps }} queries/s per client, {{ cfg.global_qps }} in total</dd>
+  <dt>Longest TTL passed on</dt><dd>{{ cfg.max_ttl }} s</dd>
+  <dt>Review queue</dt><dd>At most {{ cfg.max_pending }} names, {{ cfg.pending_days }} days</dd>
+  <dt>Request portal</dt><dd>{% if cfg.request_portal %}On at <a href="/request-access">/request-access</a>, at most {{ cfg.request_portal_max }} waiting requests{% else %}Off{% endif %}</dd></dl></section>
+<section class="card"><h2>AI review</h2><dl>
+  <dt>Mode</dt><dd>{{ cfg.ai_mode|capitalize }}</dd>
+  <dt>Status</dt><dd>{{ ai_problem or "Ready" }}</dd>
+  {% if cfg.ai_mode != "off" %}<dt>Model</dt><dd>{{ cfg.openai_model or "Not set" }}</dd><dt>API key</dt><dd>{{ "Configured" if cfg.openai_api_key else "Missing" }}</dd>
+  <dt>Requests left this hour</dt><dd>{{ calls_left }} of {{ cfg.ai_max_per_hour }}</dd>
+  <dt>Never sent</dt><dd>Single-label, special-use and identifier-like names{% if cfg.internal_suffixes %}, and {{ cfg.internal_suffixes|join(", ") }}{% endif %}</dd>
+  <dt>Predatory shopping means</dt><dd>{{ cfg.predatory_policy }}</dd>{% endif %}
+  <dt>Automatic approval</dt><dd>{{ "On" if cfg.auto_approve else "Off" }}</dd></dl></section>
+</div>
+<section class="card"><h2>What DNS filtering cannot do</h2><ul>
+  <li>Apps and browsers that use their own encrypted DNS (DoH, DoT, a VPN) skip this server unless your firewall stops them.</li>
+  <li>Connections made straight to an IP address involve no DNS lookup.</li>
+  <li>Devices keep answers they already have. A new deny or a revoke takes effect once those expire.</li>
+  <li>An allowed name can change owner or content. A rule covers the name, not what it serves.</li></ul></section>
+{% endblock %}

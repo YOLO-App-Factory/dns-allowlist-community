@@ -1,0 +1,22 @@
+# Isolated trial: a synthetic upstream in the app's own network namespace. No real DNS is used.
+#   docker compose --env-file trial/trial.env -f compose.yaml -f compose.trial.yaml -p dns-allowlist-trial up --build -d
+services:
+  app:
+    environment:
+      UPSTREAM_DNS: 127.0.0.1:5399
+      AI_MODE: "off"
+      AUTO_APPROVE: "false"
+      OPENAI_API_KEY: ""
+  upstream:
+    image: dns-allowlist:local
+    pull_policy: never
+    depends_on: [app]
+    network_mode: service:app
+    entrypoint: ["python", "/trial/mock_upstream.py", "5399"]
+    command: []
+    healthcheck: {disable: true}
+    volumes:
+      - ./trial/mock_upstream.py:/trial/mock_upstream.py:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

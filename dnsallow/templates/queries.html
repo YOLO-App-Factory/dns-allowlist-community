@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pager %}
+{% block title %}Query log{% endblock %}
+{% block main %}
+<h1>Query log</h1>
+<p class="lead">Kept for {{ cfg.log_days }} days, at most {{ "{:,}".format(cfg.log_max_rows) }} entries. Client addresses are not recorded.</p>
+<form class="filters" method="get">
+  <label>Search <input type="search" name="q" value="{{ q }}" maxlength="253"></label>
+  <label>Outcome <select name="outcome"><option value="">All</option>{% for key, label in outcomes.items() %}<option value="{{ key }}"{% if outcome == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <button class="btn">Apply</button>
+</form>
+{% if rows %}<div class="card flush scroll"><table class="rows"><thead><tr><th>Time (UTC)</th><th>Domain</th><th>Type</th><th>Outcome</th><th>Detail</th></tr></thead>
+<tbody>{% for r in rows %}<tr><td class="nowrap">{{ (r.ts|stamp)[:19] }}</td><td><a class="domain" href="/review?name={{ r.name }}">{{ r.name }}</a></td><td>{{ r.qtype }}</td>
+<td><span class="badge {{ {'allowed': 'good', 'unknown': 'warning', 'forwarded': 'info', 'would-block': 'warning'}.get(r.outcome, 'critical') }}">{{ outcomes[r.outcome] }}</span></td><td>{{ r.reason }}</td></tr>{% endfor %}</tbody></table></div>
+{{ pager(paging) }}{% else %}<div class="card empty">No matching queries.</div>{% endif %}
+{% endblock %}

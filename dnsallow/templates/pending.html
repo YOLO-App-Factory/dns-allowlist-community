@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pager %}
+{% block title %}Pending{% endblock %}
+{% block main %}
+<h1>Pending decisions</h1>
+<p class="lead">No rule covers these names. {{ "Learning mode forwards them. Names that resolve successfully and are eligible leave this list as exact-name allows; private or reserved names, NXDOMAIN, failed checks, user requests and names you already decided stay here for review." if learning else "Blocklist mode resolves names with no matching deny, so this list is mainly alias targets that still need a decision, user requests, and names found earlier." if blocklist else "They are refused until you decide." }} Allow and Deny here apply to the exact name only.</p>
+<form class="filters" method="get">
+  <label>Search <input type="search" name="q" value="{{ q }}" maxlength="253"></label>
+  <label>Sort by <select name="sort"><option value="recent">Last seen</option><option value="hits"{% if sort == "hits" %} selected{% endif %}>Number of queries</option></select></label>
+  <label>Show <select name="show"><option value="">All names</option><option value="requested"{% if show %} selected{% endif %}>Requested by users</option></select></label>
+  <button class="btn">Apply</button>
+</form>
+{% if items %}
+<form method="post" action="/pending" class="card flush">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="bulk">
+    <label class="check"><input type="checkbox" data-all> Select page</label>
+    <span class="muted" data-selected aria-live="polite"></span>
+    <button class="btn" name="action" value="allow" data-bulk="Allow">Allow selected</button>
+    <button class="btn" name="action" value="deny" data-bulk="Deny">Deny selected</button>
+    <button class="btn" name="action" value="dismiss" data-bulk="Dismiss">Dismiss selected</button>
+    {% if cfg.ai_mode != "off" %}<button class="btn" name="action" value="ai" data-bulk="Request an AI opinion on">Ask AI about selected</button>{% endif %}
+  </div>
+  <div class="scroll"><table class="rows">
+    <thead><tr><th><span class="sr">Select</span></th><th>Domain</th><th class="num">Queries</th><th>Last seen</th>{% if cfg.ai_mode != "off" %}<th>AI opinion</th>{% endif %}<th><span class="sr">Decide</span></th></tr></thead>
+    <tbody>
+    {% for r in items %}
+    <tr>
+      <td><input type="checkbox" name="name" value="{{ r.name }}" aria-label="Select {{ r.name }}"></td>
+      <td><a class="domain" href="/review?name={{ r.name }}">{{ r.name }}</a>
+        <div class="sub">{{ r.qtypes|replace(",", ", ") or "No DNS queries recorded" }}{% if r.via %} · alias target of {{ r.via }}{% endif %}</div>
+        {% if r.requests or r.forwarded or r.trusted or r.signals %}<div class="badges">{% if r.requests %}<span class="badge info">Requested by users: {{ r.requests }}</span>{% endif %}{% if r.forwarded %}<span class="badge info">Forwarded {{ r.forwarded }} of {{ r.hits }}</span>{% endif %}{% if r.trusted %}<span class="badge good">In trusted inventory</span>{% endif %}{% for s in r.signals %}<span class="badge warning">{{ s }}</span>{% endfor %}</div>{% endif %}</td>
+      <td class="num">{{ r.hits }}</td>
+      <td class="nowrap" title="{{ r.last_seen|stamp }}">{{ r.last_seen|ago }}</td>
+      {% if cfg.ai_mode != "off" %}<td>{% if r.queued %}<span class="muted">In progress</span>{% elif not r.review %}<span class="muted">Not reviewed</span>{% elif r.review.state == "ok" %}<span class="badge {{ 'critical' if r.review.category in ('malware', 'phishing') else 'warning' if r.review.category in ('predatory_shopping', 'other_risk') else '' }}">{{ r.review.category|category }}</span><div class="sub">{{ r.review.confidence }} confidence</div>{% else %}<span class="badge">{{ r.review.state|capitalize }}</span>{% endif %}</td>{% endif %}
+      <td class="actions"><button class="btn" name="one" value="allow:{{ r.name }}" aria-label="Allow {{ r.name }}">Allow</button> <button class="btn" name="one" value="deny:{{ r.name }}" aria-label="Deny {{ r.name }}">Deny</button></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</form>
+{{ pager(paging) }}
+{% else %}
+<div class="card empty">{% if q %}No waiting name contains “{{ q }}”{{ " and was requested by users" if show }}.{% elif show %}No user requests are waiting.{% else %}Nothing is waiting. New names appear here as soon as a device asks for them.{% endif %}</div>
+{% endif %}
+{% endblock %}

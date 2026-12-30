@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Error {{ status }} · DNS Allowlist</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="center">
+<main class="card login"><h1>Error {{ status }}</h1><p>{{ message }}</p><p><a class="btn" href="{{ portal or "/" }}">{{ "Back to the request form" if portal else "Go to the overview" }}</a></p></main>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}{% endblock %} · DNS Allowlist</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="side">
+  <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="28" height="28">DNS Allowlist</a>
+  <nav aria-label="Main">
+    {% for href, label in [("/", "Overview"), ("/pending", "Pending"), ("/rules", "Rules"), ("/inventory", "Trusted inventory"), ("/queries", "Query log"), ("/history", "History"), ("/settings", "Settings")] %}
+    <a href="{{ href }}"{% if path == href or (href == "/pending" and path == "/review") %} aria-current="page"{% endif %}>{{ label }}{% if href == "/pending" and pending_total %}<span class="count">{{ pending_total }}</span>{% endif %}</a>
+    {% endfor %}
+  </nav>
+  <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn quiet">Sign out</button></form>
+</header>
+<main id="main">
+  {% if flash %}<div class="notice {{ flash[0] }}" role="status">{{ flash[1] }}</div>{% endif %}
+  {% if learning %}<div class="notice warning">Learning mode is on: observation only. Valid queries are forwarded even when a saved rule would deny them. Would-block decisions are logged. Successful lookups of unknown public names add exact-name allows; that is not a safety check. Review learned rules and deny anything that should not stay. Strict mode will enforce saved rules again. <a href="/settings">Change this in Settings</a></div>{% endif %}
+  {% if blocklist %}<div class="notice warning">Blocklist mode is on: valid unknown names resolve. Explicit denies and imported blocks still apply to the queried name and to alias targets. An administrator allow is an exception; a learned or automatic allow does not override an imported block. Answer checks, rebinding safeguards, client limits and rate limits still apply. <a href="/settings">Change this in Settings</a></div>{% endif %}
+  {% block main %}{% endblock %}
+</main>
+</body>
+</html>

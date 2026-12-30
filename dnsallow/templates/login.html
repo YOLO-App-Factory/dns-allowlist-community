@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Sign in · DNS Allowlist</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="center">
+<main class="card login">
+  <img src="/static/icon.svg" alt="" width="44" height="44">
+  <h1>DNS Allowlist</h1>
+  {% if error %}<div class="notice critical" role="alert">{{ error }}</div>{% endif %}
+  {% if configured %}
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Admin password
+      <input type="password" name="password" autocomplete="current-password" required autofocus maxlength="1024"></label>
+    <button class="btn primary">Sign in</button>
+  </form>
+  {% else %}
+  <p>Set an admin password on the server before signing in:</p>
+  <pre>docker compose exec app python -m dnsallow set-password</pre>
+  <p><a class="btn" href="/login">I have set it</a></p>
+  {% endif %}
+</main>
+</body>
+</html>

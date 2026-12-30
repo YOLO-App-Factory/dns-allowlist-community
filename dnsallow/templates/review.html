@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ name }}{% endblock %}
+{% block main %}
+<h1 class="domain">{{ name }}</h1>
+<p class="lead">
+{% if verdict.action == "allow" %}<span class="badge good">Allowed</span> by the rule {{ verdict.rule }} ({{ verdict.scope }}).{% if blocklist and verdict.source == "manual" %} This administrator allow is an exception to imported blocks.{% endif %}
+{% elif verdict.action == "deny" %}<span class="badge critical">Denied</span> by the {{ "imported block" if verdict.source == "imported" else "rule" }} {{ verdict.rule }} ({{ verdict.scope }}). {{ "Learning mode still forwards valid queries and logs that strict mode would refuse them." if learning and verdict.scope != "built-in" else "" }}
+{% else %}<span class="badge warning">No rule</span> {{ "Queries are forwarded while learning mode is on. A successful public lookup can add an exact-name allow." if learning else "Queries resolve in blocklist mode unless a deny or imported block matches." if blocklist else "Queries are refused." }}{% endif %}
+{% if item %}&#32;{{ "Queried" if item.requests else "Asked" }} {{ item.hits }} {{ "time" if item.hits == 1 else "times" }}, first {{ "seen " if item.requests }}{{ item.first_seen|ago }}, last {{ "seen " if item.requests }}{{ item.last_seen|ago }}.{% if item.forwarded %} Learning mode forwarded {{ item.forwarded }} of these.{% endif %}{% endif %}
+</p>
+{% if item and item.requests %}<div class="notice"><span class="badge info">User request</span> Submitted {{ item.requests }} {{ "time" if item.requests == 1 else "times" }} through the request portal. Submissions are anonymous and say nothing about whether the name is safe.</div>{% endif %}
+{% if item and item.via %}<div class="notice">This is an alias target of <a href="/review?name={{ item.via }}">{{ item.via }}</a>. {{ "In strict mode, that name" if learning else "That name" }} will not resolve until this one is allowed too.</div>{% endif %}
+{% if allow_rule and allow_rule.source == "learn" %}<div class="notice warning">This exact name was allowed automatically because it resolved successfully while learning mode was on. That is not a safety or reputation check. Deny or revoke the rule if the name should not remain allowed.</div>{% endif %}
+<div class="cols">
+<section class="card"><h2>Decide</h2>
+  {% if verdict.action == "deny" and verdict.source == "imported" and blocklist %}<p>An imported block covers this name. An administrator allow is an exception in blocklist mode. You can also <a href="/rules?source=imported&amp;q={{ verdict.rule }}">revoke the imported entry</a>.</p>
+  {% elif verdict.action == "deny" %}<p>An explicit deny always wins. <a href="/rules?q={{ verdict.rule }}">Revoke that rule</a> before allowing this name.</p>{% endif %}
+  <form method="post" action="/rules/add" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset><legend>Applies to</legend>
+      <label class="check"><input type="radio" name="scope" value="exact" checked> Only {{ name }}</label>
+      <label class="check"><input type="radio" name="scope" value="subtree"> {{ name }} and every name under it</label>
+    </fieldset>
+    <label class="check"><input type="checkbox" name="confirm" value="yes"> I trust whoever controls every name under it (needed to allow a subtree)</label>
+    <input type="hidden" name="name" value="{{ name }}">
+    <label>Note (optional) <input name="note" maxlength="300"></label>
+    <div class="row"><button class="btn primary" name="action" value="allow"{% if verdict.action == "deny" and not (blocklist and verdict.source == "imported") %} disabled{% endif %}>Allow</button>
+    <button class="btn danger" name="action" value="deny">Deny</button></div>
+  </form>
+  {% if item %}<form method="post" action="/pending"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn quiet" name="one" value="dismiss:{{ name }}">Dismiss for now</button> <span class="sub">It returns to the queue if a device asks again.</span></form>{% endif %}
+</section>
+<section class="card"><h2>AI opinion</h2>
+  {% if cfg.ai_mode == "off" %}<p>AI review is off. No domain names leave this server for review.</p>
+  {% else %}
+    {% if queued %}<p>A review is in progress. Reload in a few seconds.</p>
+    {% elif not review %}<p>Unknown. This name has not been reviewed.</p>
+    {% elif review.state in ("ok", "unknown") %}
+      <dl><dt>Category</dt><dd>{{ review.category|category }}</dd><dt>Confidence</dt><dd>{{ review.confidence|capitalize }}</dd>
+      <dt>Risk signals</dt><dd>{{ review.signals|join(", ")|replace("_", " ") or "None reported" }}</dd>
+      <dt>Reasoning</dt><dd>{{ review.rationale or "None given" }}</dd><dt>Model</dt><dd>{{ review.model }}, {{ review.reviewed_at|ago }}</dd></dl>
+    {% else %}<p><span class="badge">{{ review.state|capitalize }}</span> {{ review.detail }}.</p>{% endif %}
+    <p class="sub">This is a language model's opinion of the name. It has no live reputation data and does not establish that a site is safe.</p>
+    {% if withheld %}<p class="sub">This name looks internal or may contain an identifier, so it is not sent to OpenAI.</p>
+    {% elif item and not queued %}<form method="post" action="/pending"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" name="one" value="ai:{{ name }}">{{ "Ask again" if review else "Ask AI" }}</button> <span class="sub">Sends only “{{ name }}” to OpenAI.</span></form>{% endif %}
+  {% endif %}
+  <h3>Evidence on this server</h3>
+  <ul class="plain">
+    <li>{% if trusted %}Trusted inventory: {{ trusted.name }} ({{ trusted.scope }}){% if trusted.label %}, {{ trusted.label }}{% endif %}{% else %}Not in the trusted inventory{% endif %}</li>
+    {% for s in signals %}<li>{{ s }}</li>{% else %}<li>Nothing unusual about the spelling</li>{% endfor %}
+  </ul>
+  {% if cfg.auto_approve and item %}<h3>Why it was not approved automatically</h3>
+  <ul class="plain">{% for b in blockers %}<li>{{ b }}</li>{% else %}<li>It now qualifies and will be approved after the next review</li>{% endfor %}</ul>{% endif %}
+</section>
+</div>
+<div class="cols">
+<section class="card"><h2>Decisions</h2>{% if audit %}<ul class="list">{% for r in audit %}<li><span>{{ r.action|capitalize }}{% if r.scope %} ({{ r.scope }}){% endif %}{% if r.detail %}<span class="sub"> {{ r.detail }}</span>{% endif %}</span><span class="muted">{{ r.actor }}, {{ r.ts|ago }}</span></li>{% endfor %}</ul>{% else %}<p class="empty">No decisions about this name yet.</p>{% endif %}</section>
+<section class="card"><h2>Recent queries</h2>{% if log %}<ul class="list">{% for r in log %}<li><span>{{ r.qtype }}: {{ outcomes[r.outcome] }}{% if r.reason %}<span class="sub"> {{ r.reason }}</span>{% endif %}</span><span class="muted">{{ r.ts|ago }}</span></li>{% endfor %}</ul>{% else %}<p class="empty">No logged queries for this name.</p>{% endif %}</section>
+</div>
+{% endblock %}

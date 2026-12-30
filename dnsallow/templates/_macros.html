@@ -1,0 +1,9 @@
+{% macro pager(p) %}
+{% if p.pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if p.prev %}<a class="btn" href="{{ p.prev }}">Previous</a>{% endif %}
+  <span class="muted">Page {{ p.page }} of {{ p.pages }}</span>
+  {% if p.next %}<a class="btn" href="{{ p.next }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

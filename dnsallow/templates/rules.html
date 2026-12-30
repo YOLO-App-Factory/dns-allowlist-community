@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pager %}
+{% block title %}Rules{% endblock %}
+{% block main %}
+<h1>Rules</h1>
+<p class="lead">{% if imported_view %}Imported blocklist entries are kept separate from rules you add yourself. They are labeled Imported. An administrator allow is an exception in blocklist mode; a learned allow does not override an imported block.{% elif learning %}An explicit deny always wins over any allow. Learning mode keeps these rules and logs what they would do; it does not enforce them. Successful public lookups add exact-name allows marked Learned. That is not a safety check; deny or revoke any name that should not stay.{% elif blocklist %}Blocklist mode resolves names that no deny matches. An explicit administrator deny still wins. An administrator allow is an exception to an imported block. A learned or automatic allow does not override an imported block. Imported entries are listed separately.{% else %}An explicit deny always wins over any allow. Names without a rule are refused. Saved rules are enforced. Rules marked Learned were added from successful lookups in learning mode. Imported blocklist entries, if any, are listed separately and also deny.{% endif %}</p>
+{% if not imported_view %}
+<form method="post" action="/rules/add" class="card form">
+  <h2>Add a rule</h2>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Domain <input name="name" placeholder="www.example.com" required maxlength="254" autocapitalize="none" spellcheck="false"></label>
+  <label>Applies to <select name="scope"><option value="exact">Exact name</option><option value="subtree">Name and everything under it</option></select></label>
+  <label>Note (optional) <input name="note" maxlength="300"></label>
+  <div class="row"><button class="btn primary" name="action" value="allow">Allow</button><button class="btn danger" name="action" value="deny">Deny</button></div>
+  <label class="check wide"><input type="checkbox" name="confirm" value="yes"> I trust whoever controls every name under this domain (needed to allow a subtree). Shared suffixes such as co.uk or a hosting provider's domain cover many unrelated owners.</label>
+</form>
+{% endif %}
+<form class="filters" method="get">
+  <label>Search <input type="search" name="q" value="{{ q }}" maxlength="253"></label>
+  <label>Show <select name="action"><option value="">All rules</option><option value="allow"{% if action == "allow" %} selected{% endif %}>Allow</option><option value="deny"{% if action == "deny" %} selected{% endif %}>Deny</option><option value="imported"{% if action == "imported" %} selected{% endif %}>Imported</option></select></label>
+  <button class="btn">Apply</button>
+</form>
+{% if imported_view %}
+{% if rows %}
+<div class="card flush scroll"><table class="rows">
+  <thead><tr><th>Domain</th><th>Rule</th><th>Applies to</th><th>Added</th><th><span class="sr">Revoke</span></th></tr></thead>
+  <tbody>{% for r in rows %}<tr>
+    <td><a class="domain" href="/review?name={{ r.name }}">{{ r.name }}</a>{% if r.note %}<div class="sub">{{ r.note }}</div>{% endif %}</td>
+    <td><span class="badge critical">Deny</span><div class="sub">Imported</div></td>
+    <td>{{ "Exact name" if r.scope == "exact" else "Name and subtree" }}</td>
+    <td class="nowrap" title="{{ r.created_at|stamp }}">{{ r.created_at|ago }}<div class="sub">Imported</div></td>
+    <td class="actions"><form method="post" action="/blocklist/revoke" data-confirm="Revoke the imported block for {{ r.name }}?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" name="id" value="{{ r.id }}" aria-label="Revoke imported block for {{ r.name }}">Revoke</button></form></td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+{{ pager(paging) }}
+{% else %}<div class="card empty">{{ "No imported entries match." if q else "No imported blocklist entries." }}</div>{% endif %}
+{% elif rows %}
+<div class="card flush scroll"><table class="rows">
+  <thead><tr><th>Domain</th><th>Rule</th><th>Applies to</th><th>Added</th><th><span class="sr">Revoke</span></th></tr></thead>
+  <tbody>{% for r in rows %}<tr>
+    <td><a class="domain" href="/review?name={{ r.name }}">{{ r.name }}</a>{% if r.note %}<div class="sub">{{ r.note }}</div>{% endif %}</td>
+    <td><span class="badge {{ 'good' if r.action == 'allow' else 'critical' }}">{{ r.action|capitalize }}</span>{% if r.id in shadowed %}<div class="sub">Overridden by a deny</div>{% endif %}</td>
+    <td>{{ "Exact name" if r.scope == "exact" else "Name and subtree" }}</td>
+    <td class="nowrap" title="{{ r.created_at|stamp }}">{{ r.created_at|ago }}<div class="sub">{{ {"auto": "Automatic", "learn": "Learned"}.get(r.source, "Manual") }}</div></td>
+    <td class="actions"><form method="post" action="/rules/revoke" data-confirm="Revoke the {{ r.action }} rule for {{ r.name }}?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" name="id" value="{{ r.id }}" aria-label="Revoke {{ r.action }} rule for {{ r.name }}">Revoke</button></form></td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+{{ pager(paging) }}
+{% else %}<div class="card empty">{{ "No rules match." if q or action else "No rules yet. Learning mode still forwards valid queries." if learning else "No rules yet. Blocklist mode still resolves valid unknown names." if blocklist else "No rules yet. Every query is refused until you allow a name." }}</div>{% endif %}
+{% if not imported_view and imported_total %}<p class="sub"><a href="/rules?source=imported">{{ "{:,}".format(imported_total) }} imported blocklist {{ "entry" if imported_total == 1 else "entries" }}</a>, kept separate and labeled Imported.</p>{% endif %}
+<p class="sub">Built in and not revocable: {% for name, why in builtin.items() %}{{ name }}. {{ why }}.{% endfor %}</p>
+{% endblock %}

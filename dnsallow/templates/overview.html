@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block main %}
+<h1>Overview</h1>
+{% if store.write_failed %}<div class="notice critical">The database cannot be written. Saved rules are unchanged, but new activity is not being saved. Check free disk space.</div>{% endif %}
+{% if store.dropped_pending %}<div class="notice warning">The review queue is full. {{ store.dropped_pending }} requests for new names were not queued since the last restart. Decide or dismiss some names to make room.</div>{% endif %}
+{% if store.dropped_log %}<div class="notice warning">{{ store.dropped_log }} query log entries were skipped during traffic peaks since the last restart. Query handling continued.</div>{% endif %}
+{% if store.dropped_learn %}<div class="notice warning">{{ store.dropped_learn }} successful names were not queued for automatic allow during traffic peaks since the last restart. They stay in Pending if the review queue had room.</div>{% endif %}
+{% if dns.last_error and (not dns.last_ok or dns.last_error > dns.last_ok) %}<div class="notice critical">The last query to the upstream resolvers failed {{ dns.last_error|ago }}. Allowed names may not resolve.</div>{% endif %}
+{% if cfg.ai_mode != "off" and ai_problem %}<div class="notice warning">AI review is unavailable: {{ ai_problem }}. Names stay in the queue for you to decide.</div>{% endif %}
+
+<section class="tiles" aria-label="Summary">
+  <a class="card tile" href="/pending"><span>Waiting for review</span><strong>{{ "{:,}".format(pending_total) }}</strong></a>
+  {% if cfg.request_portal or requested %}<a class="card tile" href="/pending?show=requested"><span>Requested by users</span><strong>{{ "{:,}".format(requested) }}</strong></a>{% endif %}
+  <a class="card tile" href="/rules?action=allow"><span>Allow rules</span><strong>{{ "{:,}".format(rules.get("allow", 0)) }}</strong></a>
+  <a class="card tile" href="/rules?action=deny"><span>Deny rules</span><strong>{{ "{:,}".format(rules.get("deny", 0)) }}</strong></a>
+  {% if imported or blocklist %}<a class="card tile" href="/rules?source=imported"><span>Imported blocks</span><strong>{{ "{:,}".format(imported) }}</strong></a>{% endif %}
+  {% if learning or blocklist or totals.get("forwarded") %}<a class="card tile" href="/queries?outcome=forwarded"><span>Forwarded, 24 h</span><strong>{{ "{:,}".format(totals.get("forwarded", 0)) }}</strong></a>{% endif %}
+  {% if learning or totals.get("would-block") %}<a class="card tile" href="/queries?outcome=would-block"><span>Forwarded, would refuse, 24 h</span><strong>{{ "{:,}".format(totals.get("would-block", 0)) }}</strong></a>{% endif %}
+  <a class="card tile" href="/queries?outcome=error"><span>Upstream errors, 24 h</span><strong>{{ "{:,}".format(totals.get("error", 0)) }}</strong></a>
+  <div class="card tile"><span>Rate limited, 24 h</span><strong>{{ "{:,}".format(totals.get("limited", 0)) }}</strong></div>
+</section>
+
+<figure class="card">
+  <figcaption><h2>Queries per hour</h2><span class="muted">Last 24 hours, UTC</span></figcaption>
+  {% if chart.total %}
+  <ul class="legend">{% for key, label, _ in series %}<li><i class="swatch {{ key }}"></i>{{ label }}</li>{% endfor %}</ul>
+  <div class="scroll">
+  <svg class="chart" viewBox="0 0 948 200" role="img" aria-label="Queries per hour by outcome. The same numbers are in the table below.">
+    {% for t in chart.ticks %}
+    <line class="{{ 'axis' if loop.first else 'grid' }}" x1="48" x2="940" y1="{{ t.y }}" y2="{{ t.y }}"/>
+    <text x="40" y="{{ t.y + 4 }}" text-anchor="end">{{ t.label }}</text>
+    {% endfor %}
+    {% for d in chart.data %}
+    <g class="hour" tabindex="0" data-title="{{ d.label }}" data-tip="{{ d.tip }}">
+      <rect class="hit" x="{{ d.x - 6 }}" y="8" width="36" height="166"/>
+      {% for b in d.bars %}<rect class="bar {{ b.key }}" x="{{ d.x }}" y="{{ b.y }}" width="24" height="{{ b.h }}" rx="{{ 4 if loop.last and b.h > 8 else 0 }}"/>{% endfor %}
+      {% if loop.index0 % 3 == 2 %}<text x="{{ d.x + 12 }}" y="192" text-anchor="middle">{{ d.label }}</text>{% endif %}
+    </g>
+    {% endfor %}
+  </svg>
+  </div>
+  <details><summary>Show as table</summary>
+    <div class="scroll"><table><thead><tr><th>Hour</th>{% for _, label, _ in series %}<th class="num">{{ label }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for d in chart.data|reverse %}<tr><td>{{ d.label }}</td>{% for key, _, _ in series %}<td class="num">{{ d["values"][key] }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+  </details>
+  {% else %}<p class="empty">No queries yet. Point a test client at this server to see activity.</p>{% endif %}
+</figure>
+
+<section class="card" aria-labelledby="latency-heading">
+  <figcaption class="latency-head"><h2 id="latency-heading">DNS response time</h2><span class="muted">{{ latency.window_label }}</span></figcaption>
+  <p class="muted">Times are in milliseconds. Server-side handling is how long this process took to produce a reply over UDP or TCP, including local refuses and time spent waiting on resolvers. Upstream resolution is recorded only when a query was forwarded, and includes timeouts and failover. Failures are included in both. Silent drops are not samples. These figures stay in memory; they store no client address or domain name.</p>
+  {% if latency.handling.count or latency.upstream.count %}
+  <div class="scroll"><table>
+    <thead><tr><th>Measurement</th><th class="num">Median (ms)</th><th class="num">p95 (ms)</th><th class="num">Count</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Server-side DNS handling</td>
+        {% if latency.handling.count %}
+        <td class="num">{{ latency.handling.median_ms|ms }}</td>
+        <td class="num">{{ latency.handling.p95_ms|ms }}</td>
+        <td class="num">{{ "{:,}".format(latency.handling.count) }}</td>
+        {% else %}
+        <td class="num" colspan="3">No replies in this window.</td>
+        {% endif %}
+      </tr>
+      <tr>
+        <td>Upstream resolution</td>
+        {% if latency.upstream.count %}
+        <td class="num">{{ latency.upstream.median_ms|ms }}</td>
+        <td class="num">{{ latency.upstream.p95_ms|ms }}</td>
+        <td class="num">{{ "{:,}".format(latency.upstream.count) }}</td>
+        {% else %}
+        <td class="num" colspan="3">No upstream lookups in this window.</td>
+        {% endif %}
+      </tr>
+    </tbody>
+  </table></div>
+  {% if latency.handling_capped or latency.upstream_capped %}<p class="muted">Under heavy load only the most recent samples in this window are kept, so the count can be lower than the number of queries.</p>{% endif %}
+  {% else %}<p class="empty">No DNS replies in the last 5 minutes. Point a test client at this server to measure response time.</p>{% endif %}
+</section>
+
+<div class="cols">
+  <section class="card"><h2>Most requested, waiting</h2>
+    {% if waiting %}<ul class="list">{% for r in waiting %}<li><a class="domain" href="/review?name={{ r.name }}">{{ r.name }}</a><span class="muted">{{ r.hits }} {{ "query" if r.hits == 1 else "queries" }}</span></li>{% endfor %}</ul>
+    <p><a class="btn" href="/pending">Review all</a></p>
+    {% else %}<p class="empty">Nothing is waiting for a decision.</p>{% endif %}
+  </section>
+  <section class="card"><h2>Latest decisions</h2>
+    {% if recent %}<ul class="list">{% for r in recent %}<li><a class="domain" href="/review?name={{ r.name }}">{{ r.name }}</a><span class="muted">{{ r.action|capitalize }}, {{ r.actor }}, {{ r.ts|ago }}</span></li>{% endfor %}</ul>
+    <p><a class="btn" href="/history">Full history</a></p>
+    {% else %}<p class="empty">No decisions yet.</p>{% endif %}
+  </section>
+</div>
+{% endblock %}
